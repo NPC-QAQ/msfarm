@@ -84,7 +84,8 @@ class VisionReplayHarnessTest {
             "11_adventure_hub.png" to setOf(TemplateId.ADVENTURE_LIBRARY_BTN),
             "12_ex_stage_popup.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
             "13_ex_stage_confirm_give_up.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
-            "14_in_combat_4p_top_wall.png" to setOf(TemplateId.IN_BATTLE_ANCHOR, TemplateId.BATTLE_LABEL_ANCHOR)
+            "14_in_combat_4p_top_wall.png" to setOf(TemplateId.IN_BATTLE_ANCHOR, TemplateId.BATTLE_LABEL_ANCHOR),
+            "15_popup_box_full.png" to setOf(TemplateId.BOX_FULL_POPUP)
         )
 
         val expectedStateByScreen: Map<String, FarmState> = mapOf(
@@ -163,6 +164,46 @@ class VisionReplayHarnessTest {
             println("  [FSM] inferredState=$inferredState (expected=$expectedState)")
             if (expectedState != null && inferredState != expectedState) {
                 failures.add("$fileName predicted state $inferredState, expected $expectedState")
+            }
+
+            if (fileName == "15_popup_box_full.png") {
+                // Verify AutomationEngine immediately pauses with ZERO taps when BOX_FULL_POPUP matches!
+                val tapCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val alerts = mutableListOf<Pair<String, String>>()
+                val fakeDispatcher = object : com.msfarmer.library.accessibility.GestureDispatcher {
+                    override fun isReady(): Boolean = true
+                    override suspend fun tap(point: NormalizedPoint, durationMs: Long): Boolean {
+                        tapCount.incrementAndGet(); return true
+                    }
+                    override suspend fun longPress(point: NormalizedPoint, durationMs: Long): Boolean {
+                        tapCount.incrementAndGet(); return true
+                    }
+                    override suspend fun swipe(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean {
+                        tapCount.incrementAndGet(); return true
+                    }
+                    override suspend fun slingshotDrag(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean {
+                        tapCount.incrementAndGet(); return true
+                    }
+                }
+                val boxEngine = AutomationEngine(
+                    frameProvider = { rawFrame },
+                    templatesProvider = { templates },
+                    settingsProvider = { com.msfarmer.library.model.AppSettings() },
+                    tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+                    gestureDispatcherProvider = { fakeDispatcher },
+                    frameMatcher = com.msfarmer.library.engine.FrameMatcher { _, _, _ -> results.toMap() },
+                    logRepository = com.msfarmer.library.data.LogRepository(),
+                    onAlert = { t, m -> alerts.add(t to m) },
+                    sleeper = { _ -> }
+                )
+                val stField = AutomationEngine::class.java.getDeclaredField("currentState").apply { isAccessible = true }
+                stField.set(boxEngine, FarmState.LIBRARY_LIST)
+                kotlinx.coroutines.runBlocking { boxEngine.runSingleTick() }
+                if (!boxEngine.snapshot.value.isPaused || tapCount.get() != 0 || alerts.none { it.second.contains("怪物箱已滿") }) {
+                    failures.add(
+                        "$fileName expected immediate pauseWithAlert and 0 taps, got isPaused=${boxEngine.snapshot.value.isPaused} taps=${tapCount.get()} alerts=$alerts"
+                    )
+                }
             }
 
             var difficultyRows: List<MatchResult> = emptyList()

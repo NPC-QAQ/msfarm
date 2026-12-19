@@ -109,6 +109,13 @@
       "y": 577,
       "w": 129,
       "h": 42
+    },
+    "BOX_FULL_POPUP": {
+      "source_image": "15_popup_box_full.png",
+      "x": 188,
+      "y": 366,
+      "w": 164,
+      "h": 40
     }
   }
 }

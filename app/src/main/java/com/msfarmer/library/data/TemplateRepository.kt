@@ -102,7 +102,8 @@ class TemplateRepository(context: Context) {
             TemplateId.ADVENTURE_LIBRARY_BTN to NormalizedRect(0.3778f, 0.4542f, 0.6222f, 0.4875f),
             TemplateId.CLEAR_SUMMARY_OK_LEFT to NormalizedRect(0.3481f, 0.9396f, 0.5259f, 0.9833f),
             TemplateId.BATTLE_LABEL_ANCHOR to NormalizedRect(0.1204f, 0.9094f, 0.1833f, 0.9469f),
-            TemplateId.EXTRA_CHANCE_GIVE_UP_BTN to NormalizedRect(0.5685f, 0.6010f, 0.8074f, 0.6448f)
+            TemplateId.EXTRA_CHANCE_GIVE_UP_BTN to NormalizedRect(0.5685f, 0.6010f, 0.8074f, 0.6448f),
+            TemplateId.BOX_FULL_POPUP to NormalizedRect(0.3481f, 0.3812f, 0.6519f, 0.4229f)
         )
     }
 
