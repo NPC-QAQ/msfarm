@@ -97,6 +97,16 @@ class TemplateRepository(context: Context) {
 
     companion object {
         private val BUNDLED_DEFAULT_TEMPLATES: List<Pair<TemplateId, NormalizedRect>> = listOf(
+            // Core navigation & battle templates (8)
+            TemplateId.LIBRARY_HEADER to NormalizedRect(0.1630f, 0.1250f, 0.3889f, 0.1688f),
+            TemplateId.SOLO_PLAY_BTN to NormalizedRect(0.1074f, 0.4375f, 0.4370f, 0.6271f),
+            TemplateId.HELPER_SCREEN_HEADER to NormalizedRect(0.1630f, 0.1250f, 0.4148f, 0.1688f),
+            TemplateId.START_QUEST_BTN to NormalizedRect(0.3852f, 0.7865f, 0.6148f, 0.8385f),
+            TemplateId.TURN_INDICATOR to NormalizedRect(0.0222f, 0.7448f, 0.1481f, 0.7740f),
+            TemplateId.RESULT_OK_BTN to NormalizedRect(0.3481f, 0.9344f, 0.6519f, 0.9865f),
+            TemplateId.BATTLE_MENU_BTN to NormalizedRect(0.9000f, 0.8917f, 0.9852f, 0.9396f),
+            TemplateId.DIFFICULTY_DETAIL_BTN to NormalizedRect(0.7870f, 0.4427f, 0.8981f, 0.5052f),
+            // Auxiliary, recovery & safety guardrail templates (10)
             TemplateId.MODAL_OK_BTN to NormalizedRect(0.3796f, 0.6083f, 0.6204f, 0.6531f),
             TemplateId.HOME_ADVENTURE_BTN to NormalizedRect(0.4111f, 0.7604f, 0.5889f, 0.8229f),
             TemplateId.ADVENTURE_LIBRARY_BTN to NormalizedRect(0.3778f, 0.4542f, 0.6222f, 0.4875f),

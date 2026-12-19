@@ -45,6 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PLAN_PATH = REPO_ROOT / "test_fixtures" / "crop_plan.json"
 DEFAULT_TEMPLATES_DIR = REPO_ROOT / "test_fixtures" / "templates"
 DEFAULT_OUTPUT_ZIP = REPO_ROOT / "debug_out" / "auto_calibrated_profile.zip"
+DEFAULT_ASSETS_TEMPLATES_DIR = REPO_ROOT / "app" / "src" / "main" / "assets" / "default_templates"
 
 # Exact TemplateId enum entries from TemplateModels.kt
 REQUIRED_CORE_TEMPLATES = (
@@ -352,6 +353,7 @@ def run_crop_and_package(
     output_zip: Path,
     profile_name_override: Optional[str] = None,
     allow_unknown: bool = False,
+    assets_templates_dir: Optional[Path] = DEFAULT_ASSETS_TEMPLATES_DIR,
 ) -> int:
     if not plan_path.is_file():
         raise FileNotFoundError(f"Crop plan not found: {plan_path}")
@@ -450,10 +452,21 @@ def run_crop_and_package(
         for template_id, png_bytes in cropped_pngs.items():
             zf.writestr(f"templates/{template_id}.png", png_bytes)
 
+    # 3. Sync all cropped PNGs into APK bundled default_templates/ assets
+    if assets_templates_dir is not None:
+        assets_templates_dir.mkdir(parents=True, exist_ok=True)
+        for template_id, png_bytes in cropped_pngs.items():
+            (assets_templates_dir / f"{template_id}.png").write_bytes(png_bytes)
+
     missing_core = [tid for tid in REQUIRED_CORE_TEMPLATES if tid not in metadata_map]
     print(f"\n[crop_templates] Cropped {len(metadata_map)} template(s) -> {templates_dir}", flush=True)
     print(f"[crop_templates] Wrote ROI metadata -> {metadata_path}", flush=True)
     print(f"[crop_templates] Packaged APK profile -> {output_zip}", flush=True)
+    if assets_templates_dir is not None:
+        print(
+            f"[crop_templates] Synced {len(cropped_pngs)} template(s) -> {assets_templates_dir}",
+            flush=True,
+        )
     if missing_core:
         print(
             f"[crop_templates] Note: missing required core template(s): {', '.join(missing_core)}",
@@ -496,6 +509,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow template IDs not listed in TemplateModels.kt.",
     )
+    parser.add_argument(
+        "--assets-dir",
+        type=Path,
+        default=DEFAULT_ASSETS_TEMPLATES_DIR,
+        help=f"APK bundled default_templates directory to sync (default: {DEFAULT_ASSETS_TEMPLATES_DIR}).",
+    )
+    parser.add_argument(
+        "--no-sync-assets",
+        action="store_true",
+        help="Skip syncing cropped PNGs into app/src/main/assets/default_templates/.",
+    )
     return parser
 
 
@@ -508,6 +532,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         output_zip=args.output_zip,
         profile_name_override=args.profile_name,
         allow_unknown=args.allow_unknown,
+        assets_templates_dir=None if args.no_sync_assets else args.assets_dir,
     )
 
 
