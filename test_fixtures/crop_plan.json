@@ -102,6 +102,13 @@
       "y": 873,
       "w": 34,
       "h": 36
+    },
+    "EXTRA_CHANCE_GIVE_UP_BTN": {
+      "source_image": "12_ex_stage_popup.png",
+      "x": 307,
+      "y": 577,
+      "w": 129,
+      "h": 42
     }
   }
 }

@@ -249,6 +249,12 @@ enum class TemplateId(
         "框選戰鬥畫面底部左側金幣圖示（不受 1P SS 發光與右下懸浮列遮擋）",
         TemplateCategory.AUXILIARY,
         NormalizedRect(0.08f, 0.89f, 0.22f, 0.96f)
+    ),
+    EXTRA_CHANCE_GIVE_UP_BTN(
+        "EX 追加關卡「放棄」按鈕",
+        "框選過關後跳出「EXTRA CHANCE! 追加關卡」彈窗右側的橘色「放棄」按鈕",
+        TemplateCategory.AUXILIARY,
+        NormalizedRect(0.48f, 0.52f, 0.90f, 0.74f)
     );
 
     val isRequiredCore: Boolean get() = category == TemplateCategory.REQUIRED_CORE

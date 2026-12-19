@@ -122,6 +122,7 @@ class AutomationEngine(
     private var awaitingGoldenBellConfirm: Boolean = false
     private var awaitingGoldenBellOk: Boolean = false
     private var awaitingGiveUpConfirm: Boolean = false
+    private var awaitingExtraChanceConfirm: Boolean = false
     private var retireStage: Int = 0 // 0=none, 1=menu tapped, 2=retire tapped
     private var selfHelperTabTapped: Boolean = false
     private var helperSelectAttempt: Int = 0
@@ -431,6 +432,7 @@ class AutomationEngine(
         if (matches[TemplateId.MODAL_OK_BTN]?.matched == true ||
             matches[TemplateId.RESULT_OK_BTN]?.matched == true ||
             matches[TemplateId.CLEAR_SUMMARY_OK_LEFT]?.matched == true ||
+            matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.matched == true ||
             matches[TemplateId.CLEAR_BANNER]?.matched == true
         ) {
             lastRapidSkipAtMs = 0L
@@ -1298,6 +1300,22 @@ class AutomationEngine(
             return
         }
 
+        // Priority 4b: EX Stage ("EXTRA CHANCE!") -> strictly tap 放棄 (NEVER waste time on EX stage)
+        if (awaitingExtraChanceConfirm) {
+            matches[TemplateId.CONFIRM_YES_BTN]?.takeIf { it.matched }?.let { yesBtn ->
+                performPostQuestButtonTap(dispatcher, NormalizedPoint(yesBtn.centerNormX, yesBtn.centerNormY), now, "確認放棄 EX 追加關卡")
+                awaitingExtraChanceConfirm = false
+                stateEnteredAtMs = now
+                return
+            }
+        }
+        matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.takeIf { it.matched }?.let { btn ->
+            performPostQuestButtonTap(dispatcher, NormalizedPoint(btn.centerNormX, btn.centerNormY), now, "偵測到 EX 追加關卡（EXTRA CHANCE!）→ 自動點擊「放棄」")
+            awaitingExtraChanceConfirm = true
+            stateEnteredAtMs = now
+            return
+        }
+
         // Priority 5: Back to Quest List (NEVER tap 再挑戰一次)
         matches[TemplateId.BACK_TO_LIST_BTN]?.takeIf { it.matched }?.let { btn ->
             performPostQuestButtonTap(dispatcher, NormalizedPoint(btn.centerNormX, btn.centerNormY), now, "點擊回到冒險列表")
@@ -1530,6 +1548,7 @@ class AutomationEngine(
         awaitingGoldenBellConfirm = false
         awaitingGoldenBellOk = false
         awaitingGiveUpConfirm = false
+        awaitingExtraChanceConfirm = false
         retireStage = 0
         helperSelectAttempt = 0
         selfHelperTabTapped = false
@@ -1673,6 +1692,7 @@ class AutomationEngine(
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
+                TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
                 TemplateId.BACK_TO_LIST_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
@@ -1691,6 +1711,7 @@ class AutomationEngine(
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.CLEAR_BANNER,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
+                TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
                 TemplateId.ADVENTURE_LIBRARY_BTN,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
@@ -1790,6 +1811,7 @@ class AutomationEngine(
                 matches[TemplateId.RESULT_OK_BTN]?.matched == true ||
                 matches[TemplateId.CLEAR_SUMMARY_OK_LEFT]?.matched == true ||
                 matches[TemplateId.MODAL_OK_BTN]?.matched == true ||
+                matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.matched == true ||
                 matches[TemplateId.BACK_TO_LIST_BTN]?.matched == true ||
                 matches[TemplateId.HOME_ADVENTURE_BTN]?.matched == true ||
                 matches[TemplateId.ADVENTURE_LIBRARY_BTN]?.matched == true -> FarmState.POST_QUEST_RESULTS

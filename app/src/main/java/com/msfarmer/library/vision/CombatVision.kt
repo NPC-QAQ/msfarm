@@ -1319,7 +1319,7 @@ class CombatVision {
         }
 
         const val STILL_DELTA_THRESHOLD = 5.5f
-        const val LAUNCH_SPIKE_THRESHOLD = 9.5f
+        const val LAUNCH_SPIKE_THRESHOLD = 6.2f
         const val TEMPORAL_BORDER_MIN_DELTA = 10.0f
         const val MIN_CARDINAL_OFFSET_DEG = 12.0
         const val DIRECT_AIM_MIN_CARDINAL_DEG = 3.5

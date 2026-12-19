@@ -81,7 +81,8 @@ class VisionReplayHarnessTest {
             // Live capture where 1P SS golden glow washes out HP bar: BATTLE_LABEL_ANCHOR still confirms IN_COMBAT!
             "09_in_combat_1p_ss_glow.png" to setOf(TemplateId.BATTLE_LABEL_ANCHOR),
             "10_home_screen.png" to setOf(TemplateId.HOME_ADVENTURE_BTN),
-            "11_adventure_hub.png" to setOf(TemplateId.ADVENTURE_LIBRARY_BTN)
+            "11_adventure_hub.png" to setOf(TemplateId.ADVENTURE_LIBRARY_BTN),
+            "12_ex_stage_popup.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN)
         )
 
         val expectedStateByScreen: Map<String, FarmState> = mapOf(
@@ -99,7 +100,8 @@ class VisionReplayHarnessTest {
             "09_in_combat_idle_t1.png" to FarmState.IN_COMBAT,
             "09_in_combat_1p_ss_glow.png" to FarmState.IN_COMBAT,
             "10_home_screen.png" to FarmState.POST_QUEST_RESULTS,
-            "11_adventure_hub.png" to FarmState.POST_QUEST_RESULTS
+            "11_adventure_hub.png" to FarmState.POST_QUEST_RESULTS,
+            "12_ex_stage_popup.png" to FarmState.POST_QUEST_RESULTS
         )
 
         // Optional manifest.json mapping fixture filename -> expectedSlot (1..4)

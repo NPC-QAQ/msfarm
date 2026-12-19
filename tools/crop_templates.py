@@ -87,6 +87,7 @@ VALID_TEMPLATE_IDS = set(REQUIRED_CORE_TEMPLATES) | {
     "USE_GOLDEN_BELL_BTN",
     "CLEAR_SUMMARY_OK_LEFT",
     "BATTLE_LABEL_ANCHOR",
+    "EXTRA_CHANCE_GIVE_UP_BTN",
 }
 
 # Exact TapPointId defaults from TemplateModels.kt
