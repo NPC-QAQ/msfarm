@@ -85,7 +85,9 @@ class VisionReplayHarnessTest {
             "12_ex_stage_popup.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
             "13_ex_stage_confirm_give_up.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
             "14_in_combat_4p_top_wall.png" to setOf(TemplateId.IN_BATTLE_ANCHOR, TemplateId.BATTLE_LABEL_ANCHOR),
-            "15_popup_box_full.png" to setOf(TemplateId.BOX_FULL_POPUP)
+            "15_popup_box_full.png" to setOf(TemplateId.BOX_FULL_POPUP),
+            "16_popup_low_stamina.png" to setOf(TemplateId.LOW_STAMINA_POPUP, TemplateId.USE_STAMINA_MIN_BTN),
+            "17_popup_confirm_yes.png" to setOf(TemplateId.CONFIRM_YES_BTN)
         )
 
         val expectedStateByScreen: Map<String, FarmState> = mapOf(
@@ -164,6 +166,15 @@ class VisionReplayHarnessTest {
             println("  [FSM] inferredState=$inferredState (expected=$expectedState)")
             if (expectedState != null && inferredState != expectedState) {
                 failures.add("$fileName predicted state $inferredState, expected $expectedState")
+            }
+
+            if (fileName == "16_popup_low_stamina.png") {
+                val staminaScore = results[TemplateId.USE_STAMINA_MIN_BTN]?.score ?: 0f
+                if (staminaScore < AutomationEngine.STAMINA_MIN_HIGH_CONFIDENCE) {
+                    failures.add(
+                        "$fileName USE_STAMINA_MIN_BTN score=${"%.3f".format(staminaScore)} < ${AutomationEngine.STAMINA_MIN_HIGH_CONFIDENCE}"
+                    )
+                }
             }
 
             if (fileName == "15_popup_box_full.png") {

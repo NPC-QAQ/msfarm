@@ -103,7 +103,10 @@ class TemplateRepository(context: Context) {
             TemplateId.CLEAR_SUMMARY_OK_LEFT to NormalizedRect(0.3481f, 0.9396f, 0.5259f, 0.9833f),
             TemplateId.BATTLE_LABEL_ANCHOR to NormalizedRect(0.1204f, 0.9094f, 0.1833f, 0.9469f),
             TemplateId.EXTRA_CHANCE_GIVE_UP_BTN to NormalizedRect(0.5685f, 0.6010f, 0.8074f, 0.6448f),
-            TemplateId.BOX_FULL_POPUP to NormalizedRect(0.3481f, 0.3812f, 0.6519f, 0.4229f)
+            TemplateId.BOX_FULL_POPUP to NormalizedRect(0.3481f, 0.3812f, 0.6519f, 0.4229f),
+            TemplateId.LOW_STAMINA_POPUP to NormalizedRect(0.3759f, 0.3635f, 0.6241f, 0.4052f),
+            TemplateId.USE_STAMINA_MIN_BTN to NormalizedRect(0.3426f, 0.6854f, 0.6389f, 0.7542f),
+            TemplateId.CONFIRM_YES_BTN to NormalizedRect(0.2722f, 0.5917f, 0.3500f, 0.6229f)
         )
     }
 

@@ -116,6 +116,27 @@
       "y": 366,
       "w": 164,
       "h": 40
+    },
+    "LOW_STAMINA_POPUP": {
+      "source_image": "16_popup_low_stamina.png",
+      "x": 203,
+      "y": 349,
+      "w": 134,
+      "h": 40
+    },
+    "USE_STAMINA_MIN_BTN": {
+      "source_image": "16_popup_low_stamina.png",
+      "x": 185,
+      "y": 658,
+      "w": 160,
+      "h": 66
+    },
+    "CONFIRM_YES_BTN": {
+      "source_image": "17_popup_confirm_yes.png",
+      "x": 147,
+      "y": 568,
+      "w": 42,
+      "h": 30
     }
   }
 }

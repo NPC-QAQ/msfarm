@@ -170,7 +170,7 @@ enum class TemplateId(
         "確認彈窗「是 / 回復」",
         "框選放棄、退出冒險或使用體力罐二次確認的「是」按鈕",
         TemplateCategory.AUXILIARY,
-        NormalizedRect(0.45f, 0.48f, 0.95f, 0.82f)
+        NormalizedRect(0.12f, 0.48f, 0.92f, 0.82f)
     ),
     BACK_TO_LIST_BTN(
         "回到冒險列表按鈕",

@@ -18,6 +18,7 @@ tools/__pycache__/
 debug_out/live_latest.png
 debug_out/live_shots/
 debug_out/sessions/
+debug_out/emulator_profile/
 debug_out/monitor_stall_*.png
 debug_out/after_home_adventure.png
 debug_out/live_clear_*.png
