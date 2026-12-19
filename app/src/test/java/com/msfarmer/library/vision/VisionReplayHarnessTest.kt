@@ -83,7 +83,8 @@ class VisionReplayHarnessTest {
             "10_home_screen.png" to setOf(TemplateId.HOME_ADVENTURE_BTN),
             "11_adventure_hub.png" to setOf(TemplateId.ADVENTURE_LIBRARY_BTN),
             "12_ex_stage_popup.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
-            "13_ex_stage_confirm_give_up.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN)
+            "13_ex_stage_confirm_give_up.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
+            "14_in_combat_4p_top_wall.png" to setOf(TemplateId.IN_BATTLE_ANCHOR, TemplateId.BATTLE_LABEL_ANCHOR)
         )
 
         val expectedStateByScreen: Map<String, FarmState> = mapOf(
@@ -103,7 +104,8 @@ class VisionReplayHarnessTest {
             "10_home_screen.png" to FarmState.POST_QUEST_RESULTS,
             "11_adventure_hub.png" to FarmState.POST_QUEST_RESULTS,
             "12_ex_stage_popup.png" to FarmState.POST_QUEST_RESULTS,
-            "13_ex_stage_confirm_give_up.png" to FarmState.POST_QUEST_RESULTS
+            "13_ex_stage_confirm_give_up.png" to FarmState.POST_QUEST_RESULTS,
+            "14_in_combat_4p_top_wall.png" to FarmState.IN_COMBAT
         )
 
         // Optional manifest.json mapping fixture filename -> expectedSlot (1..4)
@@ -213,6 +215,24 @@ class VisionReplayHarnessTest {
                                 "$fileName expected 1P->4P near (0.80,0.65) with angle 0..15, got target=(%.3f,%.3f) angle=%.1f"
                                     .format(allyAim.targetAlly.x, allyAim.targetAlly.y, allyAim.launchAngleDeg)
                             )
+                        }
+                    }
+                    if (fileName == "14_in_combat_4p_top_wall.png") {
+                        // Verify top-wall 4th (y ~ 0.10..0.17) is detected and aims straight at a 1P..3P ally
+                        val aim4P = combatVision.computeAllyAim(rawFrame, expectedSlotIndex = 3)
+                        if (aim4P == null) {
+                            failures.add("$fileName computeAllyAim(4P) returned null")
+                        } else {
+                            val distFromTopLeft = kotlin.math.hypot(
+                                (aim4P.activeUnit.x - 0.08f).toDouble(),
+                                (aim4P.activeUnit.y - 0.15f).toDouble()
+                            )
+                            if (distFromTopLeft > 0.08) {
+                                failures.add(
+                                    "$fileName expected 4P active near top-left (0.08,0.15), got (%.3f,%.3f)"
+                                        .format(aim4P.activeUnit.x, aim4P.activeUnit.y)
+                                )
+                            }
                         }
                     }
                     if (fileName == "09_in_combat_1p_ss_glow.png") {

@@ -852,7 +852,7 @@ class CombatVision {
 
             val cx = ((tx0 + tx1) * 0.5f / w).coerceIn(0f, 1f)
             val cy = ((ty0 + ty1) * 0.5f / h).coerceIn(0f, 1f)
-            val ballY = (cy + 0.042f).coerceIn(0.14f, 0.745f)
+            val ballY = (cy + 0.042f).coerceIn(0.11f, 0.745f)
             result.add(DetectedBadge(cx, cy, cx, ballY, kept, glyph, widthNorm = bw.toFloat() / w.toFloat()))
         }
         return result
@@ -1233,7 +1233,7 @@ class CombatVision {
 
     companion object {
         val PLAYFIELD_ROI = NormalizedRect(0.04f, 0.14f, 0.96f, 0.735f)
-        val BADGE_PLAYFIELD_ROI = NormalizedRect(0.008f, 0.13f, 0.992f, 0.75f)
+        val BADGE_PLAYFIELD_ROI = NormalizedRect(0.008f, 0.095f, 0.992f, 0.75f)
         val PLAYFIELD_MOTION_ROI = NormalizedRect(0.05f, 0.14f, 0.95f, 0.72f)
 
         const val GLYPH_W = 24

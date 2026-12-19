@@ -1186,8 +1186,8 @@ class AutomationEngine(
         )
         val validSmartAim = aim != null &&
             aim.confidence >= CombatVision.SMART_AIM_MIN_CONFIDENCE &&
-            aim.activeUnit.y in 0.14f..0.76f &&
-            aim.targetAlly.y in 0.14f..0.76f &&
+            aim.activeUnit.y in 0.10f..0.76f &&
+            aim.targetAlly.y in 0.10f..0.76f &&
             kotlin.math.hypot(
                 (aim.targetAlly.x - aim.activeUnit.x).toDouble(),
                 (aim.targetAlly.y - aim.activeUnit.y).toDouble()
@@ -1647,7 +1647,7 @@ class AutomationEngine(
         const val REQUIRED_STILL_FRAMES = 2
         const val SS_ACTIVATE_DELAY_MS = 250L
         const val RAPID_SKIP_INTERVAL_MS = 90L
-        const val COMBAT_IDLE_FORCE_SHOT_MS = 4_500L
+        const val COMBAT_IDLE_FORCE_SHOT_MS = 2_600L
         const val BELL_SPRINT_DURATION_MS = 120L * 60L * 1000L // 2 hours (120 minutes)
 
         const val STAMINA_MIN_HIGH_CONFIDENCE = 0.88f
