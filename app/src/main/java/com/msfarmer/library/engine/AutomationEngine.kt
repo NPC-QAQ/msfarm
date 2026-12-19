@@ -1637,7 +1637,7 @@ class AutomationEngine(
         const val POST_QUEST_TAP_MAX_MS = 75L
         const val POST_QUEST_BTN_COOLDOWN_MIN_MS = 110L
         const val POST_QUEST_BTN_COOLDOWN_MAX_MS = 150L
-        const val HOME_HUB_NAV_COOLDOWN_MS = 850L
+        const val HOME_HUB_NAV_COOLDOWN_MS = 1500L
         const val HIGH_MOTION_COMBO_DELTA = 12.0f
         const val MISSING_ANCHOR_HANDOFF_FRAMES = 2
         const val MIN_LAUNCH_SETTLE_MS = 1150L
