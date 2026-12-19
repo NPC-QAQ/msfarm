@@ -303,12 +303,12 @@ class CombatVision {
     internal fun detectTeamOrderPortraitAim(frame: RgbImage, expectedSlotIndex: Int?): AllyAimResult? {
         if (frame.width < 120 || frame.height < 200) return null
 
-        // Build 64-bin RGB color histograms for bottom 4 team portraits (reject synthetic blank frames)
-        val portraitHists = Array(4) { slot -> extractPortraitColorHist(frame, slot) }
-        if (portraitHists.any { it == null }) return null
-        val pHists = Array(4) { portraitHists[it]!! }
+        // Build circular-masked 12x12 spatial RGB patch + color histogram for bottom 4 team portraits
+        val portraitSigs = Array(4) { slot -> extractPortraitSignature(frame, slot) }
+        if (portraitSigs.any { it == null }) return null
+        val pSigs = Array(4) { portraitSigs[it]!! }
 
-        // Detect playfield units from red+white "1st/2nd/3rd/4th" badges
+        // Detect playfield units from red+white "1st/2nd/3rd/4th" badges (sub-cell centroids)
         val badgeCenters = detectRawAllyBadgeCenters(frame)
         if (badgeCenters.size < 2) return null
 
@@ -316,12 +316,12 @@ class CombatVision {
             val normX: Float,
             val normY: Float,
             val hasBadge: Boolean,
-            val hist: FloatArray
+            val sig: UnitSignature
         )
 
         val units = badgeCenters.map { (bx, by) ->
             val uy = (by + 0.042f).coerceIn(PLAYFIELD_ROI.top, PLAYFIELD_ROI.bottom)
-            FieldUnit(bx, uy, hasBadge = true, hist = extractCircleColorHist(frame, bx, uy, 0.036f))
+            FieldUnit(bx, uy, hasBadge = true, sig = extractFieldSignature(frame, bx, uy, 0.026f))
         }.toMutableList()
 
         val expected = (expectedSlotIndex ?: 0).coerceIn(0, 3)
@@ -332,26 +332,27 @@ class CombatVision {
             val sorted = units.sortedBy { it.normX }
             (0..3).associateWith { sorted[it] }
         } else {
-            // If only 3 badges are visible (because Monster Strike hides the badge on the active unit),
-            // find the missing active unit on the playfield using the active slot's portrait histogram!
+            // If 1 badge is occluded (units.size == 3), search at fine 18x24 stride using strict
+            // circular-masked 12x12 spatial patch NCC + color similarity (>= 0.72). If no candidate
+            // passes >= 0.72, skip inventing a fake 4th unit and aim among the visible teammates.
             if (units.size == 3) {
-                val missingSlot = inferMissingSlotFromBadges(units.map { it.hist }, pHists, expected)
-                val foundActive = findUnitByColorHistogram(frame, pHists[missingSlot], units.map { it.normX to it.normY })
-                if (foundActive != null) {
+                val missingSlot = inferMissingSlotFromBadges(units.map { it.sig }, pSigs, expected)
+                val foundMissing = findUnitBySpatialPatch(frame, pSigs[missingSlot], units.map { it.normX to it.normY })
+                if (foundMissing != null) {
                     units.add(
                         FieldUnit(
-                            normX = foundActive.first,
-                            normY = foundActive.second,
+                            normX = foundMissing.first,
+                            normY = foundMissing.second,
                             hasBadge = false,
-                            hist = extractCircleColorHist(frame, foundActive.first, foundActive.second, 0.036f)
+                            sig = extractFieldSignature(frame, foundMissing.first, foundMissing.second, 0.026f)
                         )
                     )
                 }
             }
-            assignUnitsToTeamSlots(units.map { it.hist }, pHists).mapValues { (_, uIdx) -> units[uIdx] }
+            assignUnitsToTeamSlots(units.map { it.sig }, pSigs).mapValues { (_, uIdx) -> units[uIdx] }
         }
 
-        // Always trust deterministic team order (expectedSlotIndex) — NEVER let a histogram
+        // Always trust deterministic team order (expectedSlotIndex) — NEVER let a spatial/histogram
         // guess on an occluded unit override which character's turn it actually is!
         val activeSlot = expected
         val activeUnit = slotToUnit[activeSlot] ?: return null
@@ -359,6 +360,7 @@ class CombatVision {
         // Team-Order Targeting Policy:
         // - On 1P/2P/3P's turn (slot 0..2): ALWAYS aim directly at 4P (slot 3)!
         // - On 4P's turn (slot 3): aim at a random 1P..3P teammate (slot 0..2)!
+        // - If 4P was occluded (not found at >= 0.72): aim at the highest-confidence remaining visible teammate.
         val slot4Unit = slotToUnit[3]
         val team123Units = (0..2).mapNotNull { s ->
             val u = slotToUnit[s] ?: return@mapNotNull null
@@ -377,19 +379,17 @@ class CombatVision {
                 team123Units[Random.nextInt(team123Units.size)]
             }
             else -> {
-                // Fallback: nearest distant teammate
                 slotToUnit.entries
                     .filter { (s, u) ->
                         s != activeSlot &&
                             hypot((u.normX - activeUnit.normX).toDouble(), (u.normY - activeUnit.normY).toDouble()) >= 0.06
                     }
-                    .minByOrNull { (_, u) ->
-                        hypot((u.normX - activeUnit.normX).toDouble(), (u.normY - activeUnit.normY).toDouble())
-                    }?.value ?: return null
+                    .maxByOrNull { (s, u) -> computeSignatureSimilarity(pSigs[s], u.sig) }
+                    ?.value ?: return null
             }
         }
 
-        val sim = cosineSimilarity(activeUnit.hist, pHists[activeSlot])
+        val sim = computeSignatureSimilarity(pSigs[activeSlot], activeUnit.sig)
         val confidence = (0.70f + 0.30f * sim.coerceIn(0f, 1f)).coerceIn(0f, 1f)
         return computeAimVector(
             activeUnit = NormalizedPoint(activeUnit.normX, activeUnit.normY),
@@ -399,88 +399,128 @@ class CombatVision {
         )
     }
 
-    private fun extractPortraitColorHist(frame: RgbImage, slotIndex: Int): FloatArray? {
+    private class UnitSignature(
+        val patchR: FloatArray,
+        val patchG: FloatArray,
+        val patchB: FloatArray,
+        val patchNorm: Float,
+        val hist: FloatArray
+    )
+
+    private fun extractPortraitSignature(frame: RgbImage, slotIndex: Int): UnitSignature? {
+        // Inner 55%x55% center face of bottom portrait (excludes corner OK/turn badge, element icon, and HUD)
         val slotLeft = 0.020f + slotIndex * 0.192f
         val roi = NormalizedRect(
-            left = (slotLeft + 0.038f).coerceIn(0f, 0.95f),
-            top = 0.792f,
-            right = (slotLeft + 0.168f).coerceIn(0.05f, 1f),
-            bottom = 0.860f
+            left = (slotLeft + 0.044f).coerceIn(0f, 0.95f),
+            top = 0.798f,
+            right = (slotLeft + 0.148f).coerceIn(0.05f, 1f),
+            bottom = 0.858f
         )
         val rect = CoordinateMapper.toPixelRect(roi, frame.width, frame.height)
         if (rect.width < 6 || rect.height < 6) return null
-        val hist = FloatArray(64)
-        var nonDarkCount = 0
-        var sumR = 0.0; var sumG = 0.0; var sumB = 0.0; var cnt = 0
-        val step = max(1, rect.width / 24)
-        var y = rect.top
-        while (y < rect.bottom) {
-            val rowOff = y * frame.width
-            var x = rect.left
-            while (x < rect.right) {
-                val p = frame.pixels[rowOff + x]
-                val r = (p ushr 16) and 0xFF
-                val g = (p ushr 8) and 0xFF
-                val b = p and 0xFF
-                sumR += r; sumG += g; sumB += b; cnt++
-                if (r + g + b > 60) nonDarkCount++
-                val bin = ((r ushr 6) shl 4) or ((g ushr 6) shl 2) or (b ushr 6)
-                hist[bin] += 1f
-                x += step
-            }
-            y += step
-        }
-        // Reject blank/uniform synthetic frames (so synthetic unit tests fall back cleanly)
-        if (cnt == 0 || nonDarkCount < cnt / 4) return null
-        val mr = sumR / cnt; val mg = sumG / cnt; val mb = sumB / cnt
-        var varSum = 0.0
-        y = rect.top
-        while (y < rect.bottom) {
-            val rowOff = y * frame.width
-            var x = rect.left
-            while (x < rect.right) {
-                val p = frame.pixels[rowOff + x]
-                val dr = ((p ushr 16) and 0xFF) - mr
-                val dg = ((p ushr 8) and 0xFF) - mg
-                val db = (p and 0xFF) - mb
-                varSum += dr * dr + dg * dg + db * db
-                x += step * 2
-            }
-            y += step * 2
-        }
-        if (varSum / max(1, cnt / 4) < 350.0) return null
-        normalizeHistogram(hist)
-        return hist
+        return buildCircularSignatureFromRect(frame, rect.left, rect.top, rect.right, rect.bottom, rejectUniform = true)
     }
 
-    private fun extractCircleColorHist(frame: RgbImage, normX: Float, normY: Float, radiusNormX: Float): FloatArray {
+    private fun extractFieldSignature(frame: RgbImage, normX: Float, normY: Float, radiusNormX: Float): UnitSignature {
         val cx = (normX * frame.width).roundToInt()
         val cy = (normY * frame.height).roundToInt()
-        val rx = max(6, (radiusNormX * frame.width).roundToInt())
-        val ry = rx
-        val x0 = (cx - rx).coerceAtLeast(0)
-        val x1 = (cx + rx).coerceAtMost(frame.width - 1)
-        val y0 = (cy - ry).coerceAtLeast(0)
-        val y1 = (cy + ry).coerceAtMost(frame.height - 1)
+        val r = max(5, (radiusNormX * frame.width).roundToInt())
+        val x0 = (cx - r).coerceAtLeast(0)
+        val x1 = (cx + r).coerceAtMost(frame.width - 1)
+        val y0 = (cy - r).coerceAtLeast(0)
+        val y1 = (cy + r).coerceAtMost(frame.height - 1)
+        return buildCircularSignatureFromRect(frame, x0, y0, x1 + 1, y1 + 1, rejectUniform = false)
+            ?: UnitSignature(FloatArray(0), FloatArray(0), FloatArray(0), 0f, FloatArray(64))
+    }
+
+    /**
+     * Builds a circular-masked 12x12 downscaled RGB spatial patch + 64-bin circular-masked RGB
+     * color histogram. Masking corners rejects arena floor and outer aura pixels.
+     */
+    private fun buildCircularSignatureFromRect(
+        frame: RgbImage,
+        x0: Int,
+        y0: Int,
+        x1: Int,
+        y1: Int,
+        rejectUniform: Boolean
+    ): UnitSignature? {
+        val w = (x1 - x0).coerceAtLeast(1)
+        val h = (y1 - y0).coerceAtLeast(1)
+        val n = SPATIAL_PATCH_SIZE // 12
+        val maxSamples = n * n
+        val pr = FloatArray(maxSamples)
+        val pg = FloatArray(maxSamples)
+        val pb = FloatArray(maxSamples)
         val hist = FloatArray(64)
-        val step = max(1, rx / 10)
-        var y = y0
-        while (y <= y1) {
-            val rowOff = y * frame.width
-            var x = x0
-            while (x <= x1) {
-                val p = frame.pixels[rowOff + x]
+
+        var count = 0
+        var nonDark = 0
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        val half = (n - 1) * 0.5f
+        val maxR2 = (n * 0.5f) * (n * 0.5f)
+
+        for (py in 0 until n) {
+            val dy = py - half
+            val sy = (y0 + ((py + 0.5f) * h / n).toInt()).coerceIn(0, frame.height - 1)
+            val rowOff = sy * frame.width
+            for (px in 0 until n) {
+                val dx = px - half
+                if (dx * dx + dy * dy > maxR2) continue // circular mask excludes corners
+                val sx = (x0 + ((px + 0.5f) * w / n).toInt()).coerceIn(0, frame.width - 1)
+                val p = frame.pixels[rowOff + sx]
                 val r = (p ushr 16) and 0xFF
                 val g = (p ushr 8) and 0xFF
                 val b = p and 0xFF
+                pr[count] = r.toFloat()
+                pg[count] = g.toFloat()
+                pb[count] = b.toFloat()
+                sumR += r; sumG += g; sumB += b
+                if (r + g + b > 60) nonDark++
                 val bin = ((r ushr 6) shl 4) or ((g ushr 6) shl 2) or (b ushr 6)
                 hist[bin] += 1f
-                x += step
+                count++
             }
-            y += step
         }
+        if (count == 0) return null
+        if (rejectUniform && nonDark < count / 4) return null
+
+        val mr = (sumR / count).toFloat()
+        val mg = (sumG / count).toFloat()
+        val mb = (sumB / count).toFloat()
+        var normSq = 0.0
+        for (i in 0 until count) {
+            val dr = pr[i] - mr
+            val dg = pg[i] - mg
+            val db = pb[i] - mb
+            pr[i] = dr; pg[i] = dg; pb[i] = db
+            normSq += (dr * dr + dg * dg + db * db)
+        }
+        if (rejectUniform && (normSq / count) < 350.0) return null
+
         normalizeHistogram(hist)
-        return hist
+        return UnitSignature(
+            patchR = pr.copyOf(count),
+            patchG = pg.copyOf(count),
+            patchB = pb.copyOf(count),
+            patchNorm = sqrt(normSq).toFloat(),
+            hist = hist
+        )
+    }
+
+    private fun computeSignatureSimilarity(a: UnitSignature, b: UnitSignature): Float {
+        val histCos = cosineSimilarity(a.hist, b.hist).coerceIn(0f, 1f)
+        if (a.patchNorm < 1e-3f || b.patchNorm < 1e-3f || a.patchR.size != b.patchR.size) {
+            return histCos
+        }
+        var dot = 0f
+        for (i in a.patchR.indices) {
+            dot += a.patchR[i] * b.patchR[i] + a.patchG[i] * b.patchG[i] + a.patchB[i] * b.patchB[i]
+        }
+        val ncc01 = ((dot / (a.patchNorm * b.patchNorm)).coerceIn(-1f, 1f) + 1f) * 0.5f
+        return (0.55f * ncc01 + 0.45f * histCos).coerceIn(0f, 1f)
     }
 
     private fun normalizeHistogram(hist: FloatArray) {
@@ -503,11 +543,11 @@ class CombatVision {
      * and team portrait slots (0..3) over all valid permutations (at most 24).
      */
     private fun assignUnitsToTeamSlots(
-        unitHists: List<FloatArray>,
-        portraitHists: Array<FloatArray>
+        unitSigs: List<UnitSignature>,
+        portraitSigs: Array<UnitSignature>
     ): Map<Int, Int> {
-        val n = unitHists.size.coerceAtMost(4)
-        val sim = Array(4) { s -> FloatArray(n) { u -> cosineSimilarity(portraitHists[s], unitHists[u]) } }
+        val n = unitSigs.size.coerceAtMost(4)
+        val sim = Array(4) { s -> FloatArray(n) { u -> computeSignatureSimilarity(portraitSigs[s], unitSigs[u]) } }
 
         var bestScore = -1f
         var bestAssign: Map<Int, Int> = emptyMap()
@@ -532,25 +572,28 @@ class CombatVision {
     }
 
     private fun inferMissingSlotFromBadges(
-        badgeUnitHists: List<FloatArray>,
-        portraitHists: Array<FloatArray>,
+        badgeUnitSigs: List<UnitSignature>,
+        portraitSigs: Array<UnitSignature>,
         expectedSlot: Int
     ): Int {
-        val assigned = assignUnitsToTeamSlots(badgeUnitHists, portraitHists)
+        val assigned = assignUnitsToTeamSlots(badgeUnitSigs, portraitSigs)
         val missing = (0..3).firstOrNull { it !in assigned }
         return missing ?: expectedSlot
     }
 
-    private fun findUnitByColorHistogram(
+    /**
+     * Fine 18x24 spatial patch search for an occluded 4th teammate when only 3 badges are visible.
+     * Requires strict circular-masked spatial NCC + color similarity >= 0.72; returns null if
+     * no candidate meets the threshold rather than inventing a false positive on an enemy or floor.
+     */
+    private fun findUnitBySpatialPatch(
         frame: RgbImage,
-        targetHist: FloatArray,
+        targetSig: UnitSignature,
         existingUnits: List<Pair<Float, Float>>
     ): Pair<Float, Float>? {
         val playRect = CoordinateMapper.toPixelRect(PLAYFIELD_ROI, frame.width, frame.height)
-        val cols = 12
-        val rows = 14
-        // Strict threshold (>= 0.72) + non-uniform sprite contrast check prevents locking onto
-        // empty ice/sand floor tiles or enemies when a teammate's badge is occluded.
+        val cols = 18
+        val rows = 24
         var bestScore = 0.72f
         var bestPt: Pair<Float, Float>? = null
         for (gy in 0 until rows) {
@@ -561,8 +604,8 @@ class CombatVision {
                     hypot((ex - nx).toDouble(), (ey - ny).toDouble()) < 0.08
                 }
                 if (tooClose) continue
-                val h = extractCircleColorHist(frame, nx, ny, 0.034f)
-                val s = cosineSimilarity(h, targetHist)
+                val candSig = extractFieldSignature(frame, nx, ny, 0.026f)
+                val s = computeSignatureSimilarity(targetSig, candSig)
                 if (s > bestScore) {
                     bestScore = s
                     bestPt = nx to ny
@@ -645,10 +688,9 @@ class CombatVision {
     }
 
     private fun detectAllyBadgesAim(frame: RgbImage, expectedSlotIndex: Int?): AllyAimResult? {
-        val playfield = CoordinateMapper.toPixelRect(PLAYFIELD_ROI, frame.width, frame.height)
-        val cellW = (playfield.width / GRID_COLS).coerceAtLeast(4)
-        val cellH = (playfield.height / GRID_ROWS).coerceAtLeast(4)
-        val offsetPx = max(1, (frame.width / 270f).toInt())
+        // Reuse sub-cell badge centroids from detectRawAllyBadgeCenters so fallback aiming never snaps to grid midpoints
+        val rawBadges = detectRawAllyBadgeCenters(frame)
+        if (rawBadges.size < 2) return null
 
         data class BadgeCell(
             val normX: Float,
@@ -656,56 +698,13 @@ class CombatVision {
             val edgeCount: Int
         )
 
-        val cells = mutableListOf<BadgeCell>()
-        for (gy in 0 until GRID_ROWS) {
-            val cy0 = (playfield.top + gy * cellH).coerceAtLeast(offsetPx)
-            val cy1 = (playfield.top + (gy + 1) * cellH).coerceAtMost(min(playfield.bottom, frame.height - offsetPx))
-            for (gx in 0 until GRID_COLS) {
-                val cx0 = (playfield.left + gx * cellW).coerceAtLeast(offsetPx)
-                val cx1 = (playfield.left + (gx + 1) * cellW).coerceAtMost(min(playfield.right, frame.width - offsetPx))
-
-                var outlinedRed = 0
-                for (y in cy0 until cy1) {
-                    val rowOff = y * frame.width
-                    for (x in cx0 until cx1) {
-                        if (isBadgeRed(frame.pixels[rowOff + x])) {
-                            val hasWhiteOutline =
-                                isBadgeWhite(frame.pixels[rowOff + x - offsetPx]) ||
-                                    isBadgeWhite(frame.pixels[rowOff + x + offsetPx]) ||
-                                    isBadgeWhite(frame.pixels[(y - offsetPx) * frame.width + x]) ||
-                                    isBadgeWhite(frame.pixels[(y + offsetPx) * frame.width + x])
-                            if (hasWhiteOutline) {
-                                outlinedRed++
-                            }
-                        }
-                    }
-                }
-
-                val minEdges = max(4, (cellW * cellH) / 100)
-                if (outlinedRed >= minEdges) {
-                    val normX = ((cx0 + cx1) * 0.5f / frame.width).coerceIn(0f, 1f)
-                    // Shift Y slightly down (+0.04) from the "1st/2nd/3rd/4th" tag to the unit sprite center
-                    val normY = (((cy0 + cy1) * 0.5f / frame.height) + 0.04f).coerceIn(0f, PLAYFIELD_ROI.bottom)
-                    cells.add(BadgeCell(normX, normY, outlinedRed))
-                }
-            }
+        val units = rawBadges.map { (bx, by) ->
+            BadgeCell(
+                normX = bx,
+                normY = (by + 0.042f).coerceIn(0f, PLAYFIELD_ROI.bottom),
+                edgeCount = 60
+            )
         }
-
-        if (cells.size < 2) return null
-
-        // Non-maximum suppression: merge adjacent cells belonging to the same unit tag
-        val units = mutableListOf<BadgeCell>()
-        for (cand in cells.sortedByDescending { it.edgeCount }) {
-            val tooClose = units.any { existing ->
-                hypot((existing.normX - cand.normX).toDouble(), (existing.normY - cand.normY).toDouble()) < 0.11
-            }
-            if (!tooClose) {
-                units.add(cand)
-                if (units.size >= 4) break
-            }
-        }
-
-        if (units.size < 2) return null
 
         // Pick active unit consistently with expectedSlotIndex when in initial horizontal formation
         val slotIdx = (expectedSlotIndex ?: 0).coerceIn(0, 3)
@@ -1069,6 +1068,7 @@ class CombatVision {
         const val SMART_AIM_MIN_CONFIDENCE = 0.68f
         const val PORTRAIT_MATCH_ANALYSIS_WIDTH = 135
         const val PORTRAIT_MATCH_MIN_SCORE = 0.55f
+        const val SPATIAL_PATCH_SIZE = 12
 
         private const val GRID_COLS = 14
         private const val GRID_ROWS = 18

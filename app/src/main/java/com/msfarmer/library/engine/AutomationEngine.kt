@@ -76,6 +76,7 @@ class AutomationEngine(
 ) {
     private val frameDiffDetector = FrameDiffDetector()
     private val playfieldSettlement = PlayfieldSettlementTracker()
+    private val quickVisionEngine = VisionEngine()
 
     private val _snapshot = MutableStateFlow(EngineSnapshot())
     val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
@@ -1030,7 +1031,10 @@ class AutomationEngine(
             currentState,
             "T${currentTurnCount + 1} [${activeSlotIdx + 1}P|${shotDecision.mode}|c=${"%.2f".format(shotDecision.confidence)}] 彈射 ${drag.launchAngleDeg.toInt()}° (${"%.2f".format(drag.start.x)},${"%.2f".format(drag.start.y)}) -> (${"%.2f".format(drag.end.x)},${"%.2f".format(drag.end.y)})"
         )
-        dispatcher.slingshotDrag(drag.start, drag.end, settings.dragDurationMs)
+        val dispatched = dispatcher.slingshotDrag(drag.start, drag.end, settings.dragDurationMs)
+        if (!dispatched) {
+            logRepository.append(currentState, "彈射拖曳手勢派發失敗或被系統取消 (T${currentTurnCount + 1})", "WARN")
+        }
         lastActionAtMs = now
 
         // Post-Shot Launch Verification: sample 2 frames over the next 650ms
@@ -1339,10 +1343,9 @@ class AutomationEngine(
                 val presentTemplates = quickIds.mapNotNull { templates[it] }
                 val freshFrame = if (presentTemplates.isNotEmpty()) frameProvider() else null
                 if (freshFrame != null) {
-                    val quickEngine = VisionEngine()
-                    val preparedQuick = quickEngine.prepareFrame(freshFrame)
+                    val preparedQuick = quickVisionEngine.prepareFrame(freshFrame)
                     for (okTpl in presentTemplates) {
-                        val okMatch = quickEngine.matchTemplate(
+                        val okMatch = quickVisionEngine.matchTemplate(
                             preparedFrame = preparedQuick,
                             template = okTpl,
                             threshold = settings.matchThreshold

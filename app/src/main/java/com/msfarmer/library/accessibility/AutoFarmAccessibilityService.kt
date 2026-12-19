@@ -19,6 +19,9 @@ import kotlin.random.Random
 
 class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
 
+    @Volatile
+    private var useChainedSlingshotHold: Boolean = true
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -123,7 +126,7 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
             moveTo(sx, sy)
             lineTo(ex, ey)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (useChainedSlingshotHold && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val holdPath = Path().apply {
                 moveTo(ex, ey)
                 lineTo(ex, ey)
@@ -131,8 +134,12 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
             val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, dragMs, true)
             val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdMs, false)
             val dragged = dispatchStroke(dragStroke)
-            if (!dragged) return false
-            return dispatchStroke(holdStroke)
+            if (dragged) {
+                val held = dispatchStroke(holdStroke)
+                if (held) return true
+            }
+            // Emulator rejected chained continueStroke -> switch to reliable single-stroke drag
+            useChainedSlingshotHold = false
         }
         return dispatchPath(dragPath, safeDuration)
     }
