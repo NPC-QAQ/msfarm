@@ -136,9 +136,13 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
             val dragged = dispatchStroke(dragStroke)
             if (dragged) {
                 val held = dispatchStroke(holdStroke)
-                if (held) return true
+                if (!held) {
+                    // Drag already moved the slingshot; disable chained hold for future shots without double-firing
+                    useChainedSlingshotHold = false
+                }
+                return true
             }
-            // Emulator rejected chained continueStroke -> switch to reliable single-stroke drag
+            // Initial chained drag rejected by emulator -> fall back to single-stroke drag
             useChainedSlingshotHold = false
         }
         return dispatchPath(dragPath, safeDuration)

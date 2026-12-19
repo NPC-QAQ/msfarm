@@ -190,7 +190,15 @@ class VisionReplayHarnessTest {
                     failures.add("$fileName expected SLOT ${expectedSlot1Based}P, got ${activeSlot + 1}P")
                 }
                 if (allyAim != null) {
-                    dragVec = combatVision.buildSafeSlingshotForLaunchAngle(allyAim.launchAngleDeg)
+                    dragVec = combatVision.buildSafeSlingshotForUnitVector(
+                        ux = allyAim.launchUx,
+                        uy = allyAim.launchUy,
+                        screenWidth = prepared.width,
+                        screenHeight = prepared.height,
+                        startX = 0.50f,
+                        startY = 0.52f,
+                        pullHeightFraction = CombatVision.DEFAULT_PULL_HEIGHT_FRACTION
+                    )
                     val angle = allyAim.launchAngleDeg
                     val nearCardinal =
                         angle < 3.0 || angle > 357.0 ||
@@ -199,6 +207,27 @@ class VisionReplayHarnessTest {
                             kotlin.math.abs(angle - 270.0) < 3.0
                     if (nearCardinal) {
                         failures.add("$fileName launchAngle=${"%.1f".format(angle)} is too close (<3 deg) to pure H/V wall bounce")
+                    }
+                    if (fileName == "09_in_combat_1p_ss_glow.png") {
+                        // Verify 1st -> 4th targeting at BOTH 360x640 (prepared) and 540x960 (rawFrame)
+                        for ((label, img) in listOf("360x640" to prepared, "540x960" to rawFrame)) {
+                            val checkAim = combatVision.computeAllyAim(img, expectedSlotIndex = 0)
+                            if (checkAim == null) {
+                                failures.add("$fileName ($label) computeAllyAim returned null")
+                            } else {
+                                val distTo4P = kotlin.math.hypot(
+                                    (checkAim.targetAlly.x - 0.69f).toDouble(),
+                                    (checkAim.targetAlly.y - 0.38f).toDouble()
+                                )
+                                val angOk = checkAim.launchAngleDeg in 0.0..10.0 || checkAim.launchAngleDeg in 350.0..360.0
+                                if (distTo4P > 0.07 || !angOk) {
+                                    failures.add(
+                                        "$fileName ($label) expected 1P->4P near (0.69,0.38) with angle 0..10/350..360, got target=(%.3f,%.3f) angle=%.1f"
+                                            .format(checkAim.targetAlly.x, checkAim.targetAlly.y, checkAim.launchAngleDeg)
+                                    )
+                                }
+                            }
+                        }
                     }
                     println(
                         "  [CombatVision] active=(%.3f,%.3f) -> targetAlly=(%.3f,%.3f) launchAngle=%.1f deg conf=%.3f drag=(%.3f,%.3f)->(%.3f,%.3f)"
@@ -243,12 +272,17 @@ class VisionReplayHarnessTest {
         val idle1File = File(fixturesDir, "09_in_combat_idle_t1.png")
         val idle2File = File(fixturesDir, "09_in_combat_idle_t2.png")
         if (idle1File.exists() && idle2File.exists()) {
+            val raw2 = PurePng.decode(idle2File.readBytes())
             val f1 = engine.prepareFrame(PurePng.decode(idle1File.readBytes()))
-            val f2 = engine.prepareFrame(PurePng.decode(idle2File.readBytes()))
+            val f2 = engine.prepareFrame(raw2)
             val idleDelta = combatVision.computePlayfieldMotionDelta(f1, f2)
             println("\n[Settlement] Live idle 300ms block-mean playfield delta = ${"%.2f".format(idleDelta)} (threshold < ${CombatVision.STILL_DELTA_THRESHOLD})")
             if (idleDelta >= CombatVision.STILL_DELTA_THRESHOLD) {
                 failures.add("Live idle combat pair delta=${"%.2f".format(idleDelta)} >= ${CombatVision.STILL_DELTA_THRESHOLD}")
+            }
+            val t2Badges = combatVision.detectConnectedBadgeComponents(raw2)
+            if (t2Badges.size < 4) {
+                failures.add("09_in_combat_idle_t2.png expected 4 connected badges, got ${t2Badges.size}")
             }
         }
 

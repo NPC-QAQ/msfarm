@@ -102,6 +102,10 @@ class PlayfieldSettlementTracker(
  */
 class CombatVision {
 
+    private val cachedBadgeGlyphs: Array<FloatArray> = Array(4) { idx ->
+        parseAsciiGlyph(DEFAULT_BADGE_GLYPHS[idx])
+    }
+
     /**
      * Resolves the active portrait slot (0..3 for 1P..4P):
      * - If two consecutive frames are provided (`previousFrame != null`), checks temporal border
@@ -286,284 +290,129 @@ class CombatVision {
      * Returns true when at least 2 red+white "1st/2nd/3rd/4th" ally badges are visible on the playfield.
      * Used to block Turn 1 from firing during the Battle 1 intro title banner before units/enemies spawn.
      */
-    fun hasPlayfieldAllyBadges(frame: RgbImage): Boolean = detectRawAllyBadgeCenters(frame).size >= 2
+    fun hasPlayfieldAllyBadges(frame: RgbImage): Boolean = detectConnectedBadgeComponents(frame).size >= 2
+
+    internal data class DetectedBadge(
+        val badgeNormX: Float,
+        val badgeNormY: Float,
+        val ballNormX: Float,
+        val ballNormY: Float,
+        val pixelCount: Int,
+        val glyph: FloatArray // 24x12 binary red mask (size = 288)
+    )
 
     /**
-     * Team-Order Portrait-to-Playfield Matcher (Scale- & Pose-Invariant):
-     * 1. Locates playfield units via red+white "1st/2nd/3rd/4th" badges (and if only 3 badges are
-     *    visible because the active unit hides its badge, finds the 4th unit by matching the missing
-     *    slot's bottom portrait color histogram across the playfield).
-     * 2. Computes 4x4x4 (64-bin) RGB color histograms for the 4 bottom team portraits (1P..4P) and
-     *    each playfield unit, then solves the exact 1-to-1 assignment (4! = 24 permutations) so each
-     *    playfield unit is accurately labeled 1P, 2P, 3P, or 4P even after scattering!
-     * 3. Applies the user's exact targeting policy:
+     * Direct "1st / 2nd / 3rd / 4th" Binary Badge Glyph Classifier:
+     * 1. Detects all playfield red+white ally badges via pixel-level connected-component run fusion
+     *    over BADGE_PLAYFIELD_ROI (x: 0.008..0.992, y: 0.13..0.75) so wall-adjacent units never clip.
+     * 2. On Turn 1 horizontal formation (4 badges, ySpread <= 0.08), sorts left-to-right (1P..4P)
+     *    and refreshes `cachedBadgeGlyphs` for the current device's exact rendered font.
+     * 3. On Turn 2+ (scattered units), matches each detected badge's 24x12 binary red mask against
+     *    the 4 reference glyphs (`0.60 * zeroMeanNCC + 0.40 * binaryIoU`, ±2-col shift tolerance,
+     *    threshold > 0.35) and solves the exact 1-to-1 permutation assignment (4! = 24).
+     * 4. Applies the team-order targeting policy:
      *    - On 1P/2P/3P's turn (slot 0..2): ALWAYS aim directly at 4P (slot 3)!
      *    - On 4P's turn (slot 3): aim at a random 1P..3P teammate (slot 0..2)!
      */
     internal fun detectTeamOrderPortraitAim(frame: RgbImage, expectedSlotIndex: Int?): AllyAimResult? {
         if (frame.width < 120 || frame.height < 200) return null
 
-        // Build circular-masked 12x12 spatial RGB patch + color histogram for bottom 4 team portraits
-        val portraitSigs = Array(4) { slot -> extractPortraitSignature(frame, slot) }
-        if (portraitSigs.any { it == null }) return null
-        val pSigs = Array(4) { portraitSigs[it]!! }
+        val rawBadges = detectConnectedBadgeComponents(frame)
+        if (rawBadges.size < 2) return null
 
-        // Detect playfield units from red+white "1st/2nd/3rd/4th" badges (sub-cell centroids)
-        val badgeCenters = detectRawAllyBadgeCenters(frame)
-        if (badgeCenters.size < 2) return null
+        // Filter out non-badge red objects (e.g. red heart drops) that fail the 0.35 glyph threshold
+        val validBadges = rawBadges.mapNotNull { b ->
+            val scores = FloatArray(4) { s -> scoreGlyphShifted(b.glyph, cachedBadgeGlyphs[s]) }
+            val bestScore = scores.maxOrNull() ?: -1f
+            if (bestScore > BADGE_GLYPH_MIN_SCORE) b to scores else null
+        }
+        if (validBadges.size < 2) return null
 
-        data class FieldUnit(
-            val normX: Float,
-            val normY: Float,
-            val hasBadge: Boolean,
-            val sig: UnitSignature
-        )
-
-        val units = badgeCenters.map { (bx, by) ->
-            val uy = (by + 0.042f).coerceIn(PLAYFIELD_ROI.top, PLAYFIELD_ROI.bottom)
-            FieldUnit(bx, uy, hasBadge = true, sig = extractFieldSignature(frame, bx, uy, 0.026f))
-        }.toMutableList()
+        // Keep at most 4 strongest badge candidates
+        val topBadges = validBadges
+            .sortedByDescending { (_, sc) -> sc.maxOrNull() ?: 0f }
+            .take(4)
 
         val expected = (expectedSlotIndex ?: 0).coerceIn(0, 3)
 
         // When all 4 units are in initial horizontal formation (Turn 1), left-to-right IS 1P..4P!
-        val ySpread = units.maxOf { it.normY } - units.minOf { it.normY }
-        val slotToUnit: Map<Int, FieldUnit> = if (units.size == 4 && ySpread <= 0.08f) {
-            val sorted = units.sortedBy { it.normX }
-            (0..3).associateWith { sorted[it] }
+        // Refresh cachedBadgeGlyphs so we adapt to the current device's exact font/DPI.
+        val ySpread = topBadges.maxOf { it.first.ballNormY } - topBadges.minOf { it.first.ballNormY }
+        val slotToBadge: Map<Int, Pair<DetectedBadge, Float>> = if (topBadges.size == 4 && ySpread <= 0.08f) {
+            val sorted = topBadges.sortedBy { it.first.ballNormX }
+            for (s in 0 until 4) {
+                cachedBadgeGlyphs[s] = sorted[s].first.glyph.copyOf()
+            }
+            (0..3).associateWith { s -> sorted[s].first to (sorted[s].second[s].coerceAtLeast(0.80f)) }
         } else {
-            // If 1 badge is occluded (units.size == 3), search at fine 18x24 stride using strict
-            // circular-masked 12x12 spatial patch NCC + color similarity (>= 0.72). If no candidate
-            // passes >= 0.72, skip inventing a fake 4th unit and aim among the visible teammates.
-            if (units.size == 3) {
-                val missingSlot = inferMissingSlotFromBadges(units.map { it.sig }, pSigs, expected)
-                val foundMissing = findUnitBySpatialPatch(frame, pSigs[missingSlot], units.map { it.normX to it.normY })
-                if (foundMissing != null) {
-                    units.add(
-                        FieldUnit(
-                            normX = foundMissing.first,
-                            normY = foundMissing.second,
-                            hasBadge = false,
-                            sig = extractFieldSignature(frame, foundMissing.first, foundMissing.second, 0.026f)
-                        )
-                    )
-                }
-            }
-            assignUnitsToTeamSlots(units.map { it.sig }, pSigs).mapValues { (_, uIdx) -> units[uIdx] }
+            val assigned = assignBadgesToSlots(topBadges.map { it.second })
+            assigned.mapValues { (slot, bIdx) -> topBadges[bIdx].first to topBadges[bIdx].second[slot] }
         }
 
-        // Always trust deterministic team order (expectedSlotIndex) — NEVER let a spatial/histogram
-        // guess on an occluded unit override which character's turn it actually is!
+        // Always trust deterministic team order (expectedSlotIndex)
         val activeSlot = expected
-        val activeUnit = slotToUnit[activeSlot] ?: return null
+        val activePair = slotToBadge[activeSlot] ?: return null
+        val activeUnit = activePair.first
 
-        // Team-Order Targeting Policy:
-        // - On 1P/2P/3P's turn (slot 0..2): ALWAYS aim directly at 4P (slot 3)!
-        // - On 4P's turn (slot 3): aim at a random 1P..3P teammate (slot 0..2)!
-        // - If 4P was occluded (not found at >= 0.72): aim at the highest-confidence remaining visible teammate.
-        val slot4Unit = slotToUnit[3]
-        val team123Units = (0..2).mapNotNull { s ->
-            val u = slotToUnit[s] ?: return@mapNotNull null
+        val slot4Pair = slotToBadge[3]
+        val team123Pairs = (0..2).mapNotNull { s ->
+            val p = slotToBadge[s] ?: return@mapNotNull null
             if (s == activeSlot) return@mapNotNull null
-            val dist = hypot((u.normX - activeUnit.normX).toDouble(), (u.normY - activeUnit.normY).toDouble())
-            if (dist >= 0.06) u else null
+            val dist = hypot((p.first.ballNormX - activeUnit.ballNormX).toDouble(), (p.first.ballNormY - activeUnit.ballNormY).toDouble())
+            if (dist >= 0.06) p else null
         }
 
-        val targetUnit: FieldUnit = when {
+        val targetBadge: DetectedBadge = when {
             activeSlot in 0..2 &&
-                slot4Unit != null &&
-                hypot((slot4Unit.normX - activeUnit.normX).toDouble(), (slot4Unit.normY - activeUnit.normY).toDouble()) >= 0.06 -> {
-                slot4Unit
+                slot4Pair != null &&
+                hypot((slot4Pair.first.ballNormX - activeUnit.ballNormX).toDouble(), (slot4Pair.first.ballNormY - activeUnit.ballNormY).toDouble()) >= 0.06 -> {
+                slot4Pair.first
             }
-            activeSlot == 3 && team123Units.isNotEmpty() -> {
-                team123Units[Random.nextInt(team123Units.size)]
+            activeSlot == 3 && team123Pairs.isNotEmpty() -> {
+                team123Pairs[Random.nextInt(team123Pairs.size)].first
             }
             else -> {
-                slotToUnit.entries
-                    .filter { (s, u) ->
+                slotToBadge.entries
+                    .filter { (s, p) ->
                         s != activeSlot &&
-                            hypot((u.normX - activeUnit.normX).toDouble(), (u.normY - activeUnit.normY).toDouble()) >= 0.06
+                            hypot((p.first.ballNormX - activeUnit.ballNormX).toDouble(), (p.first.ballNormY - activeUnit.ballNormY).toDouble()) >= 0.06
                     }
-                    .maxByOrNull { (s, u) -> computeSignatureSimilarity(pSigs[s], u.sig) }
-                    ?.value ?: return null
+                    .maxByOrNull { (_, p) -> p.second }
+                    ?.value?.first ?: return null
             }
         }
 
-        val sim = computeSignatureSimilarity(pSigs[activeSlot], activeUnit.sig)
-        val confidence = (0.70f + 0.30f * sim.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val glyphScore = activePair.second.coerceIn(0f, 1f)
+        val confidence = (0.72f + 0.28f * glyphScore).coerceIn(0f, 1f)
         return computeAimVector(
-            activeUnit = NormalizedPoint(activeUnit.normX, activeUnit.normY),
-            targetAlly = NormalizedPoint(targetUnit.normX, targetUnit.normY),
+            activeUnit = NormalizedPoint(activeUnit.ballNormX, activeUnit.ballNormY),
+            targetAlly = NormalizedPoint(targetBadge.ballNormX, targetBadge.ballNormY),
             confidence = confidence,
             activeSlotIndex = activeSlot
         )
     }
 
-    private class UnitSignature(
-        val patchR: FloatArray,
-        val patchG: FloatArray,
-        val patchB: FloatArray,
-        val patchNorm: Float,
-        val hist: FloatArray
-    )
-
-    private fun extractPortraitSignature(frame: RgbImage, slotIndex: Int): UnitSignature? {
-        // Inner 55%x55% center face of bottom portrait (excludes corner OK/turn badge, element icon, and HUD)
-        val slotLeft = 0.020f + slotIndex * 0.192f
-        val roi = NormalizedRect(
-            left = (slotLeft + 0.044f).coerceIn(0f, 0.95f),
-            top = 0.798f,
-            right = (slotLeft + 0.148f).coerceIn(0.05f, 1f),
-            bottom = 0.858f
-        )
-        val rect = CoordinateMapper.toPixelRect(roi, frame.width, frame.height)
-        if (rect.width < 6 || rect.height < 6) return null
-        return buildCircularSignatureFromRect(frame, rect.left, rect.top, rect.right, rect.bottom, rejectUniform = true)
-    }
-
-    private fun extractFieldSignature(frame: RgbImage, normX: Float, normY: Float, radiusNormX: Float): UnitSignature {
-        val cx = (normX * frame.width).roundToInt()
-        val cy = (normY * frame.height).roundToInt()
-        val r = max(5, (radiusNormX * frame.width).roundToInt())
-        val x0 = (cx - r).coerceAtLeast(0)
-        val x1 = (cx + r).coerceAtMost(frame.width - 1)
-        val y0 = (cy - r).coerceAtLeast(0)
-        val y1 = (cy + r).coerceAtMost(frame.height - 1)
-        return buildCircularSignatureFromRect(frame, x0, y0, x1 + 1, y1 + 1, rejectUniform = false)
-            ?: UnitSignature(FloatArray(0), FloatArray(0), FloatArray(0), 0f, FloatArray(64))
-    }
-
     /**
-     * Builds a circular-masked 12x12 downscaled RGB spatial patch + 64-bin circular-masked RGB
-     * color histogram. Masking corners rejects arena floor and outer aura pixels.
+     * Exact maximum-weight 1-to-1 permutation assignment (at most 4! = 24) mapping detected badges
+     * (size 2..4) to team slots 0..3 using their 24x12 glyph similarity scores.
      */
-    private fun buildCircularSignatureFromRect(
-        frame: RgbImage,
-        x0: Int,
-        y0: Int,
-        x1: Int,
-        y1: Int,
-        rejectUniform: Boolean
-    ): UnitSignature? {
-        val w = (x1 - x0).coerceAtLeast(1)
-        val h = (y1 - y0).coerceAtLeast(1)
-        val n = SPATIAL_PATCH_SIZE // 12
-        val maxSamples = n * n
-        val pr = FloatArray(maxSamples)
-        val pg = FloatArray(maxSamples)
-        val pb = FloatArray(maxSamples)
-        val hist = FloatArray(64)
-
-        var count = 0
-        var nonDark = 0
-        var sumR = 0.0
-        var sumG = 0.0
-        var sumB = 0.0
-        val half = (n - 1) * 0.5f
-        val maxR2 = (n * 0.5f) * (n * 0.5f)
-
-        for (py in 0 until n) {
-            val dy = py - half
-            val sy = (y0 + ((py + 0.5f) * h / n).toInt()).coerceIn(0, frame.height - 1)
-            val rowOff = sy * frame.width
-            for (px in 0 until n) {
-                val dx = px - half
-                if (dx * dx + dy * dy > maxR2) continue // circular mask excludes corners
-                val sx = (x0 + ((px + 0.5f) * w / n).toInt()).coerceIn(0, frame.width - 1)
-                val p = frame.pixels[rowOff + sx]
-                val r = (p ushr 16) and 0xFF
-                val g = (p ushr 8) and 0xFF
-                val b = p and 0xFF
-                pr[count] = r.toFloat()
-                pg[count] = g.toFloat()
-                pb[count] = b.toFloat()
-                sumR += r; sumG += g; sumB += b
-                if (r + g + b > 60) nonDark++
-                val bin = ((r ushr 6) shl 4) or ((g ushr 6) shl 2) or (b ushr 6)
-                hist[bin] += 1f
-                count++
-            }
-        }
-        if (count == 0) return null
-        if (rejectUniform && nonDark < count / 4) return null
-
-        val mr = (sumR / count).toFloat()
-        val mg = (sumG / count).toFloat()
-        val mb = (sumB / count).toFloat()
-        var normSq = 0.0
-        for (i in 0 until count) {
-            val dr = pr[i] - mr
-            val dg = pg[i] - mg
-            val db = pb[i] - mb
-            pr[i] = dr; pg[i] = dg; pb[i] = db
-            normSq += (dr * dr + dg * dg + db * db)
-        }
-        if (rejectUniform && (normSq / count) < 350.0) return null
-
-        normalizeHistogram(hist)
-        return UnitSignature(
-            patchR = pr.copyOf(count),
-            patchG = pg.copyOf(count),
-            patchB = pb.copyOf(count),
-            patchNorm = sqrt(normSq).toFloat(),
-            hist = hist
-        )
-    }
-
-    private fun computeSignatureSimilarity(a: UnitSignature, b: UnitSignature): Float {
-        val histCos = cosineSimilarity(a.hist, b.hist).coerceIn(0f, 1f)
-        if (a.patchNorm < 1e-3f || b.patchNorm < 1e-3f || a.patchR.size != b.patchR.size) {
-            return histCos
-        }
-        var dot = 0f
-        for (i in a.patchR.indices) {
-            dot += a.patchR[i] * b.patchR[i] + a.patchG[i] * b.patchG[i] + a.patchB[i] * b.patchB[i]
-        }
-        val ncc01 = ((dot / (a.patchNorm * b.patchNorm)).coerceIn(-1f, 1f) + 1f) * 0.5f
-        return (0.55f * ncc01 + 0.45f * histCos).coerceIn(0f, 1f)
-    }
-
-    private fun normalizeHistogram(hist: FloatArray) {
-        var sq = 0.0
-        for (v in hist) sq += v * v
-        val norm = sqrt(sq).toFloat()
-        if (norm > 1e-6f) {
-            for (i in hist.indices) hist[i] /= norm
-        }
-    }
-
-    private fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
-        var dot = 0f
-        for (i in a.indices) dot += a[i] * b[i]
-        return dot
-    }
-
-    /**
-     * Exact maximum-weight 1-to-1 assignment between detected playfield units (size 2..4)
-     * and team portrait slots (0..3) over all valid permutations (at most 24).
-     */
-    private fun assignUnitsToTeamSlots(
-        unitSigs: List<UnitSignature>,
-        portraitSigs: Array<UnitSignature>
-    ): Map<Int, Int> {
-        val n = unitSigs.size.coerceAtMost(4)
-        val sim = Array(4) { s -> FloatArray(n) { u -> computeSignatureSimilarity(portraitSigs[s], unitSigs[u]) } }
-
-        var bestScore = -1f
+    private fun assignBadgesToSlots(badgeScores: List<FloatArray>): Map<Int, Int> {
+        val n = badgeScores.size.coerceAtMost(4)
+        var bestAcc = -1e9f
         var bestAssign: Map<Int, Int> = emptyMap()
 
-        fun dfs(uIdx: Int, usedSlotsMask: Int, acc: Float, cur: MutableMap<Int, Int>) {
-            if (uIdx == n) {
-                if (acc > bestScore) {
-                    bestScore = acc
+        fun dfs(bIdx: Int, usedMask: Int, acc: Float, cur: MutableMap<Int, Int>) {
+            if (bIdx == n) {
+                if (acc > bestAcc) {
+                    bestAcc = acc
                     bestAssign = cur.toMap()
                 }
                 return
             }
             for (s in 0 until 4) {
-                if ((usedSlotsMask and (1 shl s)) != 0) continue
-                cur[s] = uIdx
-                dfs(uIdx + 1, usedSlotsMask or (1 shl s), acc + sim[s][uIdx], cur)
+                if ((usedMask and (1 shl s)) != 0) continue
+                cur[s] = bIdx
+                dfs(bIdx + 1, usedMask or (1 shl s), acc + badgeScores[bIdx][s], cur)
                 cur.remove(s)
             }
         }
@@ -571,121 +420,230 @@ class CombatVision {
         return bestAssign
     }
 
-    private fun inferMissingSlotFromBadges(
-        badgeUnitSigs: List<UnitSignature>,
-        portraitSigs: Array<UnitSignature>,
-        expectedSlot: Int
-    ): Int {
-        val assigned = assignUnitsToTeamSlots(badgeUnitSigs, portraitSigs)
-        val missing = (0..3).firstOrNull { it !in assigned }
-        return missing ?: expectedSlot
+    /**
+     * Computes `0.60 * zeroMeanNCC + 0.40 * binaryIoU` between two 24x12 binary masks, allowing a
+     * small horizontal shift (`dx in -2..+2`) so a stray red edge pixel on one side never breaks
+     * glyph alignment.
+     */
+    private fun scoreGlyphShifted(a: FloatArray, b: FloatArray): Float {
+        if (a.size != GLYPH_W * GLYPH_H || b.size != GLYPH_W * GLYPH_H) return -1f
+        var best = -1f
+        for (dx in -2..2) {
+            var sumA = 0.0
+            var sumB = 0.0
+            var count = 0
+            var inter = 0
+            var union = 0
+            for (r in 0 until GLYPH_H) {
+                val rowOff = r * GLYPH_W
+                for (c in 0 until GLYPH_W) {
+                    val c2 = c + dx
+                    if (c2 !in 0 until GLYPH_W) continue
+                    val va = a[rowOff + c]
+                    val vb = b[rowOff + c2]
+                    sumA += va
+                    sumB += vb
+                    val aOn = va > 0.5f
+                    val bOn = vb > 0.5f
+                    if (aOn && bOn) inter++
+                    if (aOn || bOn) union++
+                    count++
+                }
+            }
+            if (count == 0) continue
+            val ma = sumA / count
+            val mb = sumB / count
+            var num = 0.0
+            var da = 0.0
+            var db = 0.0
+            for (r in 0 until GLYPH_H) {
+                val rowOff = r * GLYPH_W
+                for (c in 0 until GLYPH_W) {
+                    val c2 = c + dx
+                    if (c2 !in 0 until GLYPH_W) continue
+                    val xa = a[rowOff + c] - ma
+                    val xb = b[rowOff + c2] - mb
+                    num += xa * xb
+                    da += xa * xa
+                    db += xb * xb
+                }
+            }
+            val ncc = if (da > 1e-6 && db > 1e-6) (num / sqrt(da * db)).toFloat() else 0f
+            val iou = if (union > 0) inter.toFloat() / union.toFloat() else 0f
+            val combined = 0.60f * ncc + 0.40f * iou
+            if (combined > best) best = combined
+        }
+        return best
     }
 
     /**
-     * Fine 18x24 spatial patch search for an occluded 4th teammate when only 3 badges are visible.
-     * Requires strict circular-masked spatial NCC + color similarity >= 0.72; returns null if
-     * no candidate meets the threshold rather than inventing a false positive on an enemy or floor.
+     * Pixel-level connected-component / horizontal-run detector for Monster Strike "1st/2nd/3rd/4th"
+     * red+white badges over BADGE_PLAYFIELD_ROI (x: 0.008..0.992, y: 0.13..0.75).
      */
-    private fun findUnitBySpatialPatch(
-        frame: RgbImage,
-        targetSig: UnitSignature,
-        existingUnits: List<Pair<Float, Float>>
-    ): Pair<Float, Float>? {
-        val playRect = CoordinateMapper.toPixelRect(PLAYFIELD_ROI, frame.width, frame.height)
-        val cols = 18
-        val rows = 24
-        var bestScore = 0.72f
-        var bestPt: Pair<Float, Float>? = null
-        for (gy in 0 until rows) {
-            val ny = (playRect.top + (gy + 0.5f) * playRect.height / rows) / frame.height.toFloat()
-            for (gx in 0 until cols) {
-                val nx = (playRect.left + (gx + 0.5f) * playRect.width / cols) / frame.width.toFloat()
-                val tooClose = existingUnits.any { (ex, ey) ->
-                    hypot((ex - nx).toDouble(), (ey - ny).toDouble()) < 0.08
-                }
-                if (tooClose) continue
-                val candSig = extractFieldSignature(frame, nx, ny, 0.026f)
-                val s = computeSignatureSimilarity(targetSig, candSig)
-                if (s > bestScore) {
-                    bestScore = s
-                    bestPt = nx to ny
+    internal fun detectConnectedBadgeComponents(frame: RgbImage): List<DetectedBadge> {
+        val w = frame.width
+        val h = frame.height
+        val off = max(1, w / 270)
+        val x0 = max(off, (w * BADGE_PLAYFIELD_ROI.left).toInt())
+        val x1 = min(w - 1 - off, (w * BADGE_PLAYFIELD_ROI.right).toInt())
+        val y0 = max(off, (h * BADGE_PLAYFIELD_ROI.top).toInt())
+        val y1 = min(h - 1 - off, (h * BADGE_PLAYFIELD_ROI.bottom).toInt())
+        if (x1 <= x0 || y1 <= y0) return emptyList()
+
+        val gapX = max(4, (w * 0.022f).toInt())
+        val gapY = max(2, (h * 0.004f).toInt())
+
+        class Comp(
+            var minX: Int,
+            var maxX: Int,
+            var minY: Int,
+            var maxY: Int,
+            val xs: MutableList<Int>,
+            val ys: MutableList<Int>
+        )
+
+        val comps = mutableListOf<Comp>()
+        val rowXs = IntArray(x1 - x0 + 1)
+
+        for (y in y0 until y1) {
+            val rowOff = y * w
+            val upOff = (y - off) * w
+            val dnOff = (y + off) * w
+            var rowCount = 0
+            for (x in x0 until x1) {
+                if (isBadgeRed(frame.pixels[rowOff + x])) {
+                    val hasWhite =
+                        isBadgeWhite(frame.pixels[rowOff + x - off]) ||
+                            isBadgeWhite(frame.pixels[rowOff + x + off]) ||
+                            isBadgeWhite(frame.pixels[upOff + x]) ||
+                            isBadgeWhite(frame.pixels[dnOff + x])
+                    if (hasWhite) {
+                        rowXs[rowCount++] = x
+                    }
                 }
             }
-        }
-        return bestPt
-    }
+            if (rowCount == 0) continue
 
-    private fun detectRawAllyBadgeCenters(frame: RgbImage): List<Pair<Float, Float>> {
-        val playfield = CoordinateMapper.toPixelRect(PLAYFIELD_ROI, frame.width, frame.height)
-        val cellW = (playfield.width / GRID_COLS).coerceAtLeast(4)
-        val cellH = (playfield.height / GRID_ROWS).coerceAtLeast(4)
-        val offsetPx = max(1, (frame.width / 270f).toInt())
+            // Split row's red+white pixels into horizontal runs separated by > gapX
+            var runStartIdx = 0
+            while (runStartIdx < rowCount) {
+                var runEndIdx = runStartIdx
+                while (runEndIdx + 1 < rowCount && rowXs[runEndIdx + 1] - rowXs[runEndIdx] <= gapX) {
+                    runEndIdx++
+                }
+                val rs = rowXs[runStartIdx]
+                val re = rowXs[runEndIdx]
 
-        data class RawCell(val nx: Float, val ny: Float, val count: Int)
-        val cells = mutableListOf<RawCell>()
-        for (gy in 0 until GRID_ROWS) {
-            val cy0 = (playfield.top + gy * cellH).coerceAtLeast(offsetPx)
-            val cy1 = (playfield.top + (gy + 1) * cellH).coerceAtMost(min(playfield.bottom, frame.height - offsetPx))
-            for (gx in 0 until GRID_COLS) {
-                val cx0 = (playfield.left + gx * cellW).coerceAtLeast(offsetPx)
-                val cx1 = (playfield.left + (gx + 1) * cellW).coerceAtMost(min(playfield.right, frame.width - offsetPx))
-                var outlinedRed = 0
-                var sumX = 0L
-                var sumY = 0L
-                var minRedX = Int.MAX_VALUE
-                var maxRedX = Int.MIN_VALUE
-                for (y in cy0 until cy1) {
-                    val rowOff = y * frame.width
-                    for (x in cx0 until cx1) {
-                        if (isBadgeRed(frame.pixels[rowOff + x])) {
-                            val hasWhite =
-                                isBadgeWhite(frame.pixels[rowOff + x - offsetPx]) ||
-                                    isBadgeWhite(frame.pixels[rowOff + x + offsetPx]) ||
-                                    isBadgeWhite(frame.pixels[(y - offsetPx) * frame.width + x]) ||
-                                    isBadgeWhite(frame.pixels[(y + offsetPx) * frame.width + x])
-                            if (hasWhite) {
-                                outlinedRed++
-                                sumX += x
-                                sumY += y
-                                if (x < minRedX) minRedX = x
-                                if (x > maxRedX) maxRedX = x
-                            }
+                // Merge with existing active components overlapping within gapX horizontally & gapY vertically
+                var baseIdx = -1
+                val toRemove = mutableListOf<Int>()
+                for (i in comps.indices) {
+                    val c = comps[i]
+                    if (y - c.maxY <= gapY && !(re + gapX < c.minX || rs - gapX > c.maxX)) {
+                        if (baseIdx == -1) {
+                            baseIdx = i
+                        } else {
+                            toRemove.add(i)
                         }
                     }
                 }
-                val minEdges = max(4, (cellW * cellH) / 100)
-                // Reject narrow vertical red digits (like enemy countdown "1", width ~10-15px);
-                // genuine "1st/2nd/3rd/4th" tags span horizontally across >= 3.2% of frame width.
-                val spanX = if (maxRedX >= minRedX) (maxRedX - minRedX + 1) else 0
-                val minSpanX = max(8, (frame.width * 0.032f).toInt())
-                if (outlinedRed >= minEdges && spanX >= minSpanX) {
-                    // Sub-cell pixel centroid of actual red+white badge pixels (eliminates ±25px grid snap!)
-                    val nx = (sumX.toFloat() / outlinedRed / frame.width).coerceIn(0f, 1f)
-                    val ny = (sumY.toFloat() / outlinedRed / frame.height).coerceIn(0f, 1f)
-                    cells.add(RawCell(nx, ny, outlinedRed))
+                if (baseIdx == -1) {
+                    val xsList = ArrayList<Int>(runEndIdx - runStartIdx + 1)
+                    val ysList = ArrayList<Int>(runEndIdx - runStartIdx + 1)
+                    for (k in runStartIdx..runEndIdx) {
+                        xsList.add(rowXs[k])
+                        ysList.add(y)
+                    }
+                    comps.add(Comp(rs, re, y, y, xsList, ysList))
+                } else {
+                    val base = comps[baseIdx]
+                    if (rs < base.minX) base.minX = rs
+                    if (re > base.maxX) base.maxX = re
+                    if (y > base.maxY) base.maxY = y
+                    for (k in runStartIdx..runEndIdx) {
+                        base.xs.add(rowXs[k])
+                        base.ys.add(y)
+                    }
+                    for (rIdx in toRemove.asReversed()) {
+                        val o = comps.removeAt(rIdx)
+                        if (o.minX < base.minX) base.minX = o.minX
+                        if (o.maxX > base.maxX) base.maxX = o.maxX
+                        if (o.minY < base.minY) base.minY = o.minY
+                        if (o.maxY > base.maxY) base.maxY = o.maxY
+                        base.xs.addAll(o.xs)
+                        base.ys.addAll(o.ys)
+                    }
+                }
+                runStartIdx = runEndIdx + 1
+            }
+        }
+
+        val minPts = max(12, (25f * (w / 540f) * (h / 960f)).toInt())
+        val bandY = max(4, (h * 0.014f).toInt())
+        val minW = w * 0.048f
+        val maxW = w * 0.130f
+        val minH = h * 0.010f
+        val maxH = h * 0.034f
+
+        val result = mutableListOf<DetectedBadge>()
+        for (c in comps) {
+            if (c.xs.size < minPts) continue
+            // Trim stray red outlier rows far above/below the densest horizontal red band
+            val sortedYs = c.ys.sorted()
+            val medY = sortedYs[sortedYs.size / 2]
+            var tx0 = Int.MAX_VALUE
+            var tx1 = Int.MIN_VALUE
+            var ty0 = Int.MAX_VALUE
+            var ty1 = Int.MIN_VALUE
+            var kept = 0
+            for (i in c.xs.indices) {
+                val py = c.ys[i]
+                if (abs(py - medY) <= bandY) {
+                    val px = c.xs[i]
+                    if (px < tx0) tx0 = px
+                    if (px > tx1) tx1 = px
+                    if (py < ty0) ty0 = py
+                    if (py > ty1) ty1 = py
+                    kept++
                 }
             }
-        }
-        // Weighted-centroid NMS: merge adjacent cells belonging to the same badge instead of snapping
-        data class Cluster(var sumX: Double, var sumY: Double, var weight: Double) {
-            val nx: Float get() = (sumX / weight).toFloat()
-            val ny: Float get() = (sumY / weight).toFloat()
-        }
-        val clusters = mutableListOf<Cluster>()
-        for (cand in cells.sortedByDescending { it.count }) {
-            val match = clusters.firstOrNull { cl ->
-                hypot((cl.nx - cand.nx).toDouble(), (cl.ny - cand.ny).toDouble()) < 0.11
+            if (kept < minPts) continue
+            val bw = tx1 - tx0 + 1
+            val bh = ty1 - ty0 + 1
+            if (bw < minW || bw > maxW || bh < minH || bh > maxH) continue
+            if (bw.toFloat() / bh.toFloat() < 1.45f) continue
+
+            // Extract normalized 24x12 binary red-mask glyph from the tight bounding box
+            val glyph = FloatArray(GLYPH_W * GLYPH_H)
+            for (gy in 0 until GLYPH_H) {
+                val sy0 = ty0 + (gy * bh) / GLYPH_H
+                val sy1 = max(sy0 + 1, ty0 + ((gy + 1) * bh) / GLYPH_H).coerceAtMost(ty1 + 1)
+                for (gx in 0 until GLYPH_W) {
+                    val sx0 = tx0 + (gx * bw) / GLYPH_W
+                    val sx1 = max(sx0 + 1, tx0 + ((gx + 1) * bw) / GLYPH_W).coerceAtMost(tx1 + 1)
+                    var redC = 0
+                    var tot = 0
+                    for (sy in sy0 until sy1) {
+                        val rOff = sy * w
+                        for (sx in sx0 until sx1) {
+                            if (isBadgeRed(frame.pixels[rOff + sx])) redC++
+                            tot++
+                        }
+                    }
+                    glyph[gy * GLYPH_W + gx] = if (redC * 2 >= max(1, tot)) 1f else 0f
+                }
             }
-            if (match != null) {
-                match.sumX += cand.nx * cand.count
-                match.sumY += cand.ny * cand.count
-                match.weight += cand.count
-            } else if (clusters.size < 4) {
-                clusters.add(Cluster(cand.nx * cand.count.toDouble(), cand.ny * cand.count.toDouble(), cand.count.toDouble()))
-            }
+
+            val cx = ((tx0 + tx1) * 0.5f / w).coerceIn(0f, 1f)
+            val cy = ((ty0 + ty1) * 0.5f / h).coerceIn(0f, 1f)
+            val ballY = (cy + 0.042f).coerceIn(0.14f, 0.745f)
+            result.add(DetectedBadge(cx, cy, cx, ballY, kept, glyph))
         }
-        return clusters.map { it.nx to it.ny }
+        return result
     }
+
+    private fun detectRawAllyBadgeCenters(frame: RgbImage): List<Pair<Float, Float>> =
+        detectConnectedBadgeComponents(frame).map { it.badgeNormX to it.badgeNormY }
 
     private fun detectAllyBadgesAim(frame: RgbImage, expectedSlotIndex: Int?): AllyAimResult? {
         // Reuse sub-cell badge centroids from detectRawAllyBadgeCenters so fallback aiming never snaps to grid midpoints
@@ -911,8 +869,11 @@ class CombatVision {
         val minSin = sin(minDeg * PI / 180.0)
 
         if (abs(uy) < minSin) {
-            // Bias near-horizontal shots upward (negative Y in screen space)
-            uy = if (uy <= 0.08) -minSin else minSin
+            uy = when {
+                uy > 0.005 -> minSin   // target is slightly below -> keep aiming downward
+                uy < -0.005 -> -minSin // target is slightly above -> keep aiming upward
+                else -> -minSin        // truly dead-flat -> gentle upward bias
+            }
             val magX = kotlin.math.sqrt((1.0 - uy * uy).coerceAtLeast(0.0))
             ux = if (ux >= 0.0) magX else -magX
         }
@@ -1056,7 +1017,86 @@ class CombatVision {
 
     companion object {
         val PLAYFIELD_ROI = NormalizedRect(0.04f, 0.14f, 0.96f, 0.735f)
+        val BADGE_PLAYFIELD_ROI = NormalizedRect(0.008f, 0.13f, 0.992f, 0.75f)
         val PLAYFIELD_MOTION_ROI = NormalizedRect(0.05f, 0.14f, 0.95f, 0.72f)
+
+        const val GLYPH_W = 24
+        const val GLYPH_H = 12
+        const val BADGE_GLYPH_MIN_SCORE = 0.35f
+
+        private val DEFAULT_BADGE_GLYPHS: Array<List<String>> = arrayOf(
+            // 1st
+            listOf(
+                "..#................#..#.",
+                "####...........##..##.#.",
+                "####..............###...",
+                "..##....#####...########",
+                "..##...########.########",
+                "..##...##...###...##....",
+                "..##...###........##....",
+                "..##....#####.....##....",
+                "..##..##...####...###.#.",
+                ".#..........#........#..",
+                "......#.....#...#......#",
+                "................#......."
+            ),
+            // 2nd
+            listOf(
+                "..#####...............##",
+                ".######...............##",
+                "###..###..............##",
+                "......##..............##",
+                "......##.######....#####",
+                ".....###.######...######",
+                ".....##..###.###..##..##",
+                "....##...##...##.##...##",
+                "...###...##...##.##...##",
+                "..###....##...##.##...##",
+                "#..#.....#.......#...#..",
+                "........................"
+            ),
+            // 3rd
+            listOf(
+                "...###..................",
+                "########...............#",
+                ".#....##...............#",
+                "......##..............##",
+                "......##..#######..#####",
+                "...#####..#######.######",
+                "..######..##....####..##",
+                "...##.##..##.....##...##",
+                ".......##.##.....##...##",
+                "#......#..##.....##...##",
+                "........#.##.....##..#..",
+                "...........#............"
+            ),
+            // 4th
+            listOf(
+                "......##...##....##.....",
+                ".....###...##....##.....",
+                "....####...##....##.....",
+                "....####..######.##.##..",
+                "...#####.#######.######.",
+                "...##.##..#####..######.",
+                "..##..##...##....##..##.",
+                "..#...##...##....##..##.",
+                ".########..##....##..##.",
+                ".########..##....##..##.",
+                ".......#........#....#.#",
+                "........................"
+            )
+        )
+
+        private fun parseAsciiGlyph(rows: List<String>): FloatArray {
+            val out = FloatArray(GLYPH_W * GLYPH_H)
+            for (r in 0 until min(GLYPH_H, rows.size)) {
+                val line = rows[r]
+                for (c in 0 until min(GLYPH_W, line.length)) {
+                    out[r * GLYPH_W + c] = if (line[c] == '#') 1f else 0f
+                }
+            }
+            return out
+        }
 
         const val STILL_DELTA_THRESHOLD = 5.5f
         const val LAUNCH_SPIKE_THRESHOLD = 9.5f
