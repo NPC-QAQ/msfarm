@@ -19,9 +19,6 @@ import kotlin.random.Random
 
 class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
 
-    @Volatile
-    private var useChainedSlingshotHold: Boolean = true
-
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -116,34 +113,13 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         val ey = p1.y.coerceIn(4, maxSafePxY).toFloat()
         val safeDuration = durationMs.coerceIn(280L, 500L)
 
-        // Two-stroke chained gesture (API 26+):
-        // Stroke 1 smoothly drags from (sx, sy) -> (ex, ey) with willContinue = true.
-        // Stroke 2 holds the finger stationary at (ex, ey) for AIM_LOCK_HOLD_MS (65ms) before
-        // releasing so Monster Strike's aim guide arrow locks cleanly on emulators & phones.
-        val holdMs = AIM_LOCK_HOLD_MS
-        val dragMs = (safeDuration - holdMs).coerceAtLeast(180L)
+        // Single atomic StrokeDescription (willContinue = false):
+        // Guarantees Android delivers ACTION_DOWN -> MOVE -> ACTION_UP atomically without
+        // Android 8/9 continueStroke(zero-length) bugs that can strand ACTION_DOWN and freeze
+        // Monster Strike's Gauge Shot bar on emulators.
         val dragPath = Path().apply {
             moveTo(sx, sy)
             lineTo(ex, ey)
-        }
-        if (useChainedSlingshotHold && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val holdPath = Path().apply {
-                moveTo(ex, ey)
-                lineTo(ex, ey)
-            }
-            val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, dragMs, true)
-            val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdMs, false)
-            val dragged = dispatchStroke(dragStroke)
-            if (dragged) {
-                val held = dispatchStroke(holdStroke)
-                if (!held) {
-                    // Drag already moved the slingshot; disable chained hold for future shots without double-firing
-                    useChainedSlingshotHold = false
-                }
-                return true
-            }
-            // Initial chained drag rejected by emulator -> fall back to single-stroke drag
-            useChainedSlingshotHold = false
         }
         return dispatchPath(dragPath, safeDuration)
     }
