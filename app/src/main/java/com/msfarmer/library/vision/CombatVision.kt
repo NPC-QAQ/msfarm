@@ -109,14 +109,6 @@ class CombatVision {
         defaultBadgeGlyphs[idx].copyOf()
     }
 
-    private val lastKnownSlotPositions: Array<NormalizedPoint?> = arrayOfNulls(4)
-
-    fun resetTurnCache() {
-        for (i in 0 until 4) {
-            lastKnownSlotPositions[i] = null
-        }
-    }
-
     internal fun defaultBadgeGlyph(slotIndex: Int): FloatArray =
         defaultBadgeGlyphs[slotIndex.coerceIn(0, 3)]
 
@@ -337,6 +329,79 @@ class CombatVision {
      */
     fun hasPlayfieldAllyBadges(frame: RgbImage): Boolean = detectConnectedBadgeComponents(frame).size >= 2
 
+    /**
+     * Returns ball centers of all valid detected ally badges on the current frame.
+     * Used as a safe center-of-allies fallback target when the active slot's badge is occluded.
+     */
+    fun detectVisibleAllyCenters(frame: RgbImage): List<NormalizedPoint> {
+        val rawBadges = detectConnectedBadgeComponents(frame)
+        if (rawBadges.isEmpty()) return emptyList()
+        return rawBadges.mapNotNull { b ->
+            val bestScore = (0..3).maxOf { s -> scoreGlyphShifted(b.glyph, cachedBadgeGlyphs[s]) }
+            if (bestScore > BADGE_GLYPH_MIN_SCORE) NormalizedPoint(b.ballNormX, b.ballNormY) else null
+        }
+    }
+
+    /**
+     * Locates the current ball center of a specific team slot (`0..3`) on `frame`, or `null` if
+     * that slot's badge is not currently visible (e.g., it moved/disappeared after launching).
+     */
+    fun locateSlotBallPosition(frame: RgbImage, slotIndex: Int): NormalizedPoint? {
+        if (frame.width < 120 || frame.height < 200) return null
+        val slot = slotIndex.coerceIn(0, 3)
+        val rawBadges = detectConnectedBadgeComponents(frame)
+        if (rawBadges.isEmpty()) return null
+        val scored = rawBadges.mapNotNull { b ->
+            val scores = FloatArray(4) { s -> scoreGlyphShifted(b.glyph, cachedBadgeGlyphs[s]) }
+            if ((scores.maxOrNull() ?: -1f) > BADGE_GLYPH_MIN_SCORE) b to scores else null
+        }.sortedByDescending { (_, sc) -> sc.maxOrNull() ?: 0f }.take(4)
+        if (scored.isEmpty()) return null
+
+        val ySpread = scored.maxOf { it.first.ballNormY } - scored.minOf { it.first.ballNormY }
+        if (scored.size == 4 && ySpread <= 0.08f) {
+            val b = scored.sortedBy { it.first.ballNormX }[slot].first
+            return NormalizedPoint(b.ballNormX, b.ballNormY)
+        }
+        val assigned = assignBadgesToSlots(scored.map { it.second })
+        val bIdx = assigned[slot] ?: return null
+        val b = scored[bIdx].first
+        return NormalizedPoint(b.ballNormX, b.ballNormY)
+    }
+
+    /**
+     * Pixel-space deterministic 4P target selector:
+     * Scores each visible 1P..3P teammate by counting extra teammates sitting along the straight
+     * pixel-space ray `4P -> candidate` (`projPx > 0.04 * w && perpPx <= 0.065 * w`) for +10.0 each,
+     * breaking ties by nearest pixel distance (`-distPx / w`) and glyph confidence (`+0.25 * score`).
+     */
+    internal fun pickBest4PTarget(
+        activePoint: NormalizedPoint,
+        candidates: List<Pair<NormalizedPoint, Float>>,
+        screenWidth: Int,
+        screenHeight: Int
+    ): NormalizedPoint {
+        val w = screenWidth.coerceAtLeast(1).toDouble()
+        val h = screenHeight.coerceAtLeast(1).toDouble()
+        val minProjPx = w * 0.04
+        val maxPerpPx = w * 0.065
+        return candidates.maxByOrNull { cand ->
+            val dxPx = (cand.first.x - activePoint.x).toDouble() * w
+            val dyPx = (cand.first.y - activePoint.y).toDouble() * h
+            val distPx = hypot(dxPx, dyPx).coerceAtLeast(1e-4)
+            val ux = dxPx / distPx
+            val uy = dyPx / distPx
+            val extraAlliesOnRay = candidates.count { other ->
+                if (other === cand) return@count false
+                val odxPx = (other.first.x - activePoint.x).toDouble() * w
+                val odyPx = (other.first.y - activePoint.y).toDouble() * h
+                val projPx = odxPx * ux + odyPx * uy
+                val perpPx = abs(odxPx * (-uy) + odyPx * ux)
+                projPx > minProjPx && perpPx <= maxPerpPx
+            }
+            extraAlliesOnRay * 10.0 - (distPx / w) + 0.25 * cand.second.toDouble()
+        }!!.first
+    }
+
     internal data class DetectedBadge(
         val badgeNormX: Float,
         val badgeNormY: Float,
@@ -441,22 +506,11 @@ class CombatVision {
             }
         }
 
-        // Update cached last-known positions for all matched slots
-        for ((s, pair) in slotToBadge) {
-            lastKnownSlotPositions[s] = NormalizedPoint(pair.first.ballNormX, pair.first.ballNormY)
-        }
-
-        val activePair = slotToBadge[activeSlot]
-        val activePoint: NormalizedPoint
-        val activeGlyphScore: Float
-        if (activePair != null) {
-            activePoint = NormalizedPoint(activePair.first.ballNormX, activePair.first.ballNormY)
-            activeGlyphScore = activePair.second
-        } else {
-            val cachedPos = lastKnownSlotPositions[activeSlot] ?: return null
-            activePoint = cachedPos
-            activeGlyphScore = 0.25f
-        }
+        // Always trust deterministic team order (expectedSlotIndex).
+        // Do NOT reuse stale lastKnownSlotPositions across turns/rooms (aims at empty air/walls).
+        val activePair = slotToBadge[activeSlot] ?: return null
+        val activePoint = NormalizedPoint(activePair.first.ballNormX, activePair.first.ballNormY)
+        val activeGlyphScore = activePair.second
 
         val slot4Pair = slotToBadge[3]
         val team123Pairs = (0..2).mapNotNull { s ->
@@ -466,40 +520,29 @@ class CombatVision {
             if (dist >= 0.06) p else null
         }
 
-        val targetBadge: DetectedBadge = when {
+        val targetPoint: NormalizedPoint = when {
             activeSlot in 0..2 &&
                 slot4Pair != null &&
                 hypot((slot4Pair.first.ballNormX - activePoint.x).toDouble(), (slot4Pair.first.ballNormY - activePoint.y).toDouble()) >= 0.06 -> {
-                slot4Pair.first
+                NormalizedPoint(slot4Pair.first.ballNormX, slot4Pair.first.ballNormY)
             }
             activeSlot == 3 && team123Pairs.isNotEmpty() -> {
-                // Deterministic 4P targeting: prefer straight ray piercing 2+ teammates (perp <= 0.065),
-                // breaking ties by nearest, highest-confidence teammate (-dist + 0.25 * glyphScore).
-                team123Pairs.maxByOrNull { cand ->
-                    val dx = (cand.first.ballNormX - activePoint.x).toDouble()
-                    val dy = (cand.first.ballNormY - activePoint.y).toDouble()
-                    val dist = hypot(dx, dy).coerceAtLeast(1e-4)
-                    val ux = dx / dist
-                    val uy = dy / dist
-                    val extraAlliesOnRay = team123Pairs.count { other ->
-                        if (other === cand) return@count false
-                        val odx = (other.first.ballNormX - activePoint.x).toDouble()
-                        val ody = (other.first.ballNormY - activePoint.y).toDouble()
-                        val proj = odx * ux + ody * uy
-                        val perp = abs(odx * (-uy) + ody * ux)
-                        proj > 0.04 && perp <= 0.065
-                    }
-                    extraAlliesOnRay * 10.0 - dist + 0.25 * cand.second.toDouble()
-                }!!.first
+                pickBest4PTarget(
+                    activePoint = activePoint,
+                    candidates = team123Pairs.map { (b, sc) -> NormalizedPoint(b.ballNormX, b.ballNormY) to sc },
+                    screenWidth = frame.width,
+                    screenHeight = frame.height
+                )
             }
             else -> {
-                slotToBadge.entries
+                val bestOther = slotToBadge.entries
                     .filter { (s, p) ->
                         s != activeSlot &&
                             hypot((p.first.ballNormX - activePoint.x).toDouble(), (p.first.ballNormY - activePoint.y).toDouble()) >= 0.06
                     }
                     .maxByOrNull { (_, p) -> p.second }
                     ?.value?.first ?: return null
+                NormalizedPoint(bestOther.ballNormX, bestOther.ballNormY)
             }
         }
 
@@ -507,7 +550,7 @@ class CombatVision {
         val confidence = (0.72f + 0.28f * glyphScore).coerceIn(0f, 1f)
         return computeAimVector(
             activeUnit = activePoint,
-            targetAlly = NormalizedPoint(targetBadge.ballNormX, targetBadge.ballNormY),
+            targetAlly = targetPoint,
             confidence = confidence,
             activeSlotIndex = activeSlot,
             screenWidth = frame.width,
@@ -880,13 +923,15 @@ class CombatVision {
             )
         }
 
-        // Pick active unit consistently with expectedSlotIndex when in initial horizontal formation
+        // Only allow detectAllyBadgesAim on Turn 1 horizontal formation (4 units) OR when
+        // expectedSlotIndex is explicitly unknown (null). Never blindly assume active = units.first()
+        // on scattered Turn 2+ frames when the true active slot's badge is occluded!
         val slotIdx = (expectedSlotIndex ?: 0).coerceIn(0, 3)
         val ySpread = (units.maxOf { it.normY } - units.minOf { it.normY })
-        val active = if (expectedSlotIndex != null && units.size == 4 && ySpread <= 0.08f) {
-            units.sortedBy { it.normX }[slotIdx]
-        } else {
-            units.first()
+        val active = when {
+            units.size == 4 && ySpread <= 0.08f -> units.sortedBy { it.normX }[slotIdx]
+            expectedSlotIndex == null -> units.first()
+            else -> return null
         }
         // Prefer allies separated by at least 0.08 from active so stacked units don't force FALLBACK
         val distantAllies = units.filter { cand ->
@@ -1319,7 +1364,9 @@ class CombatVision {
         }
 
         const val STILL_DELTA_THRESHOLD = 5.5f
-        const val LAUNCH_SPIKE_THRESHOLD = 6.2f
+        const val LAUNCH_SPIKE_THRESHOLD = 9.5f
+        const val LAUNCH_MOVED_SPIKE_THRESHOLD = 7.0f
+        const val LAUNCH_BADGE_MOVED_MIN_DIST = 0.05
         const val TEMPORAL_BORDER_MIN_DELTA = 10.0f
         const val MIN_CARDINAL_OFFSET_DEG = 12.0
         const val DIRECT_AIM_MIN_CARDINAL_DEG = 3.5

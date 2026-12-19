@@ -55,9 +55,10 @@ When the user says **"start watching"**:
 When the user says **"collect 5 runs"** (or **8 / 10 runs**):
 1. Verify ADB is connected and deploy the latest build (`python tools/adb_dev_loop.py deploy`).
 2. Start `python tools/collect_session_samples.py --target-runs <N>` in the terminal and tell the user to set `Max Runs = <N>` in the app and press **Play** on the floating HUD.
-3. Wait for the collector to finish, read `session_summary.md`, and visually inspect the worst `4P`, `FALLBACK`, and `live_snaps/anomaly_*.png` images.
-4. Promote any new failure/popup frames from `raw_anomalies/` or `live_snaps/` into `test_fixtures/` so future offline `VisionReplayHarnessTest` runs permanently guard against those regressions.
-5. Summarize concrete findings (top latency bottlenecks + aiming failure causes) before proposing code changes.
+3. **Do NOT stop waiting after 5 terminal poll checks while `collect_session_samples.py` is still running (`"finished": false` in `status.json`)!** Poll `<session_dir>/status.json` (e.g., every 20–30 seconds up to `--max-minutes`, or wait for the background task completion notification) until `"finished": true` or `runsDone >= targetRuns`, and only read `session_summary.md` and inspect anomaly images after the collector exits cleanly.
+4. Visually inspect the worst `4P`, `FALLBACK`, and `live_snaps/anomaly_*.png` images.
+5. Promote any new failure/popup frames from `raw_anomalies/` or `live_snaps/` into `test_fixtures/` so future offline `VisionReplayHarnessTest` runs permanently guard against those regressions.
+6. Summarize concrete findings (top latency bottlenecks + aiming failure causes) before proposing code changes.
 
 ## GitHub Sync Rule
 - After every verified code/template update to this project, commit the changes with a clear message and push to `https://github.com/NPC-QAQ/msfarm.git` (`origin`).

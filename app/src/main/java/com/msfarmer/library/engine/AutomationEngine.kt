@@ -450,7 +450,9 @@ class AutomationEngine(
         matches[TemplateId.HOME_ADVENTURE_BTN]?.takeIf { it.matched }?.let { btn ->
             if (now - lastNavTapAtMs < HOME_HUB_NAV_COOLDOWN_MS) return
             lastNavTapAtMs = now
-            performTap(dispatcher, NormalizedPoint(btn.centerNormX, btn.centerNormY), settings, now, "點擊主選單「冒險」返回書庫")
+            logRepository.append(currentState, "長按主選單「冒險 (SHORT CUT)」1.5 秒直達追憶書庫 (${"%.2f".format(btn.centerNormX)}, ${"%.2f".format(btn.centerNormY)})")
+            dispatcher.longPress(NormalizedPoint(btn.centerNormX, btn.centerNormY), HOME_SHORTCUT_HOLD_MS)
+            lastActionAtMs = now
             stateEnteredAtMs = now
             return
         }
@@ -835,7 +837,6 @@ class AutomationEngine(
         consecutiveLowDiffShots = 0
         consecutiveMissingBattleAnchorFrames = 0
         playfieldSettlement.reset()
-        combatVision.resetTurnCache()
         questStartedAtMs = now
         lastCombatShotAtMs = 0L
         lastHighMotionAtMs = 0L
@@ -986,6 +987,7 @@ class AutomationEngine(
         val motionDelta = playfieldSettlement.update(frame)
         if (motionDelta >= HIGH_MOTION_COMBO_DELTA) {
             lastHighMotionAtMs = now
+            consecutiveLowDiffShots = 0
         }
 
         // Only Ready to Shoot when IN_BATTLE is true AND >= 2 consecutive still frames (delta < 5.5).
@@ -1025,11 +1027,27 @@ class AutomationEngine(
             sleeper(SS_ACTIVATE_DELAY_MS)
         }
 
-        val shotDecision = selectCombatShotDetailed(frame, settings, expectedSlotIndex = activeSlotIdx)
+        var shotFrame = frame
+        var shotDecision = selectCombatShotDetailed(shotFrame, settings, expectedSlotIndex = activeSlotIdx)
+        // If SMART_ALLY_AIM temporarily missed the active slot's badge (e.g. boss sprite overlap),
+        // wait 1 extra poll (180ms) and re-sample once before falling back.
+        if (settings.combatAimingStrategy == CombatAimingStrategy.SMART_ALLY_AIM &&
+            shotDecision.aimResult == null &&
+            consecutiveLowDiffShots < CYCLE_FALLBACK_LOW_DIFF_LIMIT
+        ) {
+            sleeper(COMBAT_POLL_MS)
+            val resampled = frameProvider()
+            if (resampled != null) {
+                shotFrame = resampled
+                shotDecision = selectCombatShotDetailed(shotFrame, settings, expectedSlotIndex = activeSlotIdx)
+            }
+        }
         val drag = shotDecision.drag
+        val preShotActivePos = shotDecision.aimResult?.activeUnit
+        val preShotSlot = activeSlotIdx
         if (saveShotSnapshots) {
             onSaveShotSnapshot(
-                frame,
+                shotFrame,
                 ShotDebugMetadata(
                     turnNumber = currentTurnCount + 1,
                     slotNumber = activeSlotIdx + 1,
@@ -1051,27 +1069,46 @@ class AutomationEngine(
                 "彈射拖曳手勢派發失敗或被系統取消 (T${currentTurnCount + 1}) [ANOMALY] state=${currentState.name} reason=slingshot_dispatch_failed",
                 "WARN"
             )
+            consecutiveLowDiffShots++
+            playfieldSettlement.reset()
+            lastActionAtMs = now
+            return
         }
         lastActionAtMs = now
 
-        // Early-exit Post-Shot Launch Verification: up to 3 samples at 220ms (660ms max),
-        // breaking immediately as soon as motion spikes so confirmed launches return in ~220ms!
+        // Early-exit Post-Shot Launch Verification: up to 3 samples at 220ms (660ms max).
+        // Confirm launch ONLY when:
+        //   1) maxSpike >= LAUNCH_SPIKE_THRESHOLD (9.5f), OR
+        //   2) maxSpike >= LAUNCH_MOVED_SPIKE_THRESHOLD (7.0f) AND active unit badge disappeared or moved >= 0.05.
         var maxSpike = 0f
-        var prevSampled = frame
+        var prevSampled = shotFrame
+        var launched = false
         for (i in 0 until POST_SHOT_VERIFY_MAX_SAMPLES) {
             sleeper(POST_SHOT_VERIFY_STEP_MS)
             val postFrame = frameProvider() ?: continue
-            val dFromStart = combatVision.computePlayfieldMotionDelta(frame, postFrame)
+            val dFromStart = combatVision.computePlayfieldMotionDelta(shotFrame, postFrame)
             val dFromPrev = combatVision.computePlayfieldMotionDelta(prevSampled, postFrame)
             if (dFromStart > maxSpike) maxSpike = dFromStart
             if (dFromPrev > maxSpike) maxSpike = dFromPrev
             prevSampled = postFrame
             if (maxSpike >= CombatVision.LAUNCH_SPIKE_THRESHOLD) {
+                launched = true
                 break
+            }
+            if (maxSpike >= CombatVision.LAUNCH_MOVED_SPIKE_THRESHOLD && preShotActivePos != null) {
+                val postSlotPos = combatVision.locateSlotBallPosition(postFrame, preShotSlot)
+                val movedOrGone = postSlotPos == null || kotlin.math.hypot(
+                    (postSlotPos.x - preShotActivePos.x).toDouble(),
+                    (postSlotPos.y - preShotActivePos.y).toDouble()
+                ) >= CombatVision.LAUNCH_BADGE_MOVED_MIN_DIST
+                if (movedOrGone) {
+                    launched = true
+                    break
+                }
             }
         }
 
-        if (maxSpike >= CombatVision.LAUNCH_SPIKE_THRESHOLD) {
+        if (launched) {
             currentTurnCount++
             expectedSlot = (expectedSlot % 4) + 1
             consecutiveLowDiffShots = 0
@@ -1164,8 +1201,8 @@ class AutomationEngine(
         }
 
         // Turn 2+ confidence-gated hybrid aiming
-        if (consecutiveLowDiffShots >= 2) {
-            logRepository.append(currentState, "連續 2 回合畫面無明顯變化，改用對角友情掃場角度脫困")
+        if (consecutiveLowDiffShots >= CYCLE_FALLBACK_LOW_DIFF_LIMIT) {
+            logRepository.append(currentState, "連續 $CYCLE_FALLBACK_LOW_DIFF_LIMIT 回合畫面無明顯變化，改用對角友情掃場角度脫困")
             consecutiveLowDiffShots = 0
             val angle = nextCycleAngle()
             val drag = combatVision.buildSafeSlingshotForLaunchAngle(
@@ -1218,14 +1255,50 @@ class AutomationEngine(
                 pullHeightFraction = pullHeightFrac
             )
         } else {
-            combatVision.buildSafeSlingshotForLaunchAngle(
-                launchAngleDeg = nextCycleAngle(),
-                startX = startX,
-                startY = startY,
-                pullDistance = pullHeightFrac,
-                screenWidth = frame.width,
-                screenHeight = frame.height
-            )
+            // Aim from arena center toward the mean of detected visible allies instead of blindly firing into a wall
+            val visibleAllies = combatVision.detectVisibleAllyCenters(frame)
+            if (visibleAllies.isNotEmpty()) {
+                val meanX = (visibleAllies.sumOf { it.x.toDouble() } / visibleAllies.size).toFloat()
+                val meanY = (visibleAllies.sumOf { it.y.toDouble() } / visibleAllies.size).toFloat()
+                val arenaCenter = NormalizedPoint(startX, startY)
+                val meanTarget = NormalizedPoint(meanX, meanY)
+                if (kotlin.math.hypot((meanX - startX).toDouble(), (meanY - startY).toDouble()) >= 0.05) {
+                    val centerAim = combatVision.computeAimVector(
+                        activeUnit = arenaCenter,
+                        targetAlly = meanTarget,
+                        screenWidth = frame.width,
+                        screenHeight = frame.height,
+                        applyWallBounceGuard = false
+                    )
+                    combatVision.buildSafeSlingshotForUnitVector(
+                        ux = centerAim.launchUx,
+                        uy = centerAim.launchUy,
+                        screenWidth = frame.width,
+                        screenHeight = frame.height,
+                        startX = startX,
+                        startY = startY,
+                        pullHeightFraction = pullHeightFrac
+                    )
+                } else {
+                    combatVision.buildSafeSlingshotForLaunchAngle(
+                        launchAngleDeg = nextCycleAngle(),
+                        startX = startX,
+                        startY = startY,
+                        pullDistance = pullHeightFrac,
+                        screenWidth = frame.width,
+                        screenHeight = frame.height
+                    )
+                }
+            } else {
+                combatVision.buildSafeSlingshotForLaunchAngle(
+                    launchAngleDeg = nextCycleAngle(),
+                    startX = startX,
+                    startY = startY,
+                    pullDistance = pullHeightFrac,
+                    screenWidth = frame.width,
+                    screenHeight = frame.height
+                )
+            }
         }
         return ShotDecision(
             drag = drag,
@@ -1337,11 +1410,11 @@ class AutomationEngine(
         }
         matches[TemplateId.HOME_ADVENTURE_BTN]?.takeIf { it.matched }?.let { btn ->
             postQuestNavStarted = true
-            dispatcher.tap(NormalizedPoint(btn.centerNormX, btn.centerNormY), nextPostQuestTapDurationMs())
+            dispatcher.longPress(NormalizedPoint(btn.centerNormX, btn.centerNormY), HOME_SHORTCUT_HOLD_MS)
             lastActionAtMs = now
             postQuestButtonCooldownUntilMs = now + HOME_HUB_NAV_COOLDOWN_MS
             stateEnteredAtMs = now
-            logRepository.append(currentState, "結算返回主選單：點擊「冒險」返回書庫")
+            logRepository.append(currentState, "結算返回主選單：長按「冒險 (SHORT CUT)」1.5 秒直達追憶書庫")
             return
         }
 
@@ -1557,7 +1630,6 @@ class AutomationEngine(
         consecutiveLowDiffShots = 0
         consecutiveMissingBattleAnchorFrames = 0
         playfieldSettlement.reset()
-        combatVision.resetTurnCache()
         networkRetryCount = 0
         consecutiveStagnantScrolls = 0
         watchdogDismissAttempted = false
@@ -1637,17 +1709,19 @@ class AutomationEngine(
         const val POST_QUEST_TAP_MAX_MS = 75L
         const val POST_QUEST_BTN_COOLDOWN_MIN_MS = 110L
         const val POST_QUEST_BTN_COOLDOWN_MAX_MS = 150L
-        const val HOME_HUB_NAV_COOLDOWN_MS = 1500L
+        const val HOME_SHORTCUT_HOLD_MS = 1500L
+        const val HOME_HUB_NAV_COOLDOWN_MS = 900L
         const val HIGH_MOTION_COMBO_DELTA = 12.0f
         const val MISSING_ANCHOR_HANDOFF_FRAMES = 2
         const val MIN_LAUNCH_SETTLE_MS = 1150L
         const val POST_LAUNCH_SETTLE_WAIT_MS = 1150L
         const val POST_SHOT_VERIFY_STEP_MS = 220L // up to 3 samples (660ms max) with early-exit on motion spike
         const val POST_SHOT_VERIFY_MAX_SAMPLES = 3
+        const val CYCLE_FALLBACK_LOW_DIFF_LIMIT = 3
         const val REQUIRED_STILL_FRAMES = 2
         const val SS_ACTIVATE_DELAY_MS = 250L
         const val RAPID_SKIP_INTERVAL_MS = 90L
-        const val COMBAT_IDLE_FORCE_SHOT_MS = 2_600L
+        const val COMBAT_IDLE_FORCE_SHOT_MS = 4_500L
         const val BELL_SPRINT_DURATION_MS = 120L * 60L * 1000L // 2 hours (120 minutes)
 
         const val STAMINA_MIN_HIGH_CONFIDENCE = 0.88f

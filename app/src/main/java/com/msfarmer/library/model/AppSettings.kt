@@ -55,7 +55,7 @@ data class AppSettings(
     val orbsPerClear: Int = 1,
     val matchThreshold: Float = 0.85f,
     val tapDurationMs: Long = 75L,
-    val dragDurationMs: Long = 330L
+    val dragDurationMs: Long = 380L
 ) {
     fun sanitized(): AppSettings = copy(
         turn1OpeningAngleDeg = ((turn1OpeningAngleDeg % 360) + 360) % 360,
@@ -67,6 +67,6 @@ data class AppSettings(
         orbsPerClear = orbsPerClear.coerceIn(1, 2),
         matchThreshold = matchThreshold.coerceIn(0.75f, 0.95f),
         tapDurationMs = tapDurationMs.coerceIn(60L, 115L),
-        dragDurationMs = dragDurationMs.coerceIn(280L, 500L)
+        dragDurationMs = dragDurationMs.coerceIn(300L, 520L)
     )
 }

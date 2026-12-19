@@ -221,6 +221,39 @@ class CombatVisionTest {
         assertEquals("Stalled cardinal nudge must tilt by 2.5 deg", 2.5, nudgeDeg, 0.1)
     }
 
+    @Test
+    fun fourPPixelSpaceCollinearityRayScoringWorksOn9x16And9x20() {
+        val vision = CombatVision()
+        // 4P at (0.75, 0.65); two allies collinear on a steep up-left ray: (0.55, 0.45) and (0.35, 0.25);
+        // one closer off-ray ally at (0.70, 0.55). Pixel-space ray scoring must pick the collinear pair!
+        val active4P = NormalizedPoint(0.75f, 0.65f)
+        val rayNear = NormalizedPoint(0.55f, 0.45f)
+        val rayFar = NormalizedPoint(0.35f, 0.25f)
+        val offRayCloser = NormalizedPoint(0.70f, 0.55f)
+        val candidates = listOf(
+            rayNear to 0.90f,
+            rayFar to 0.88f,
+            offRayCloser to 0.95f
+        )
+        for ((w, h) in listOf(540 to 960, 1080 to 2400)) {
+            val chosen = vision.pickBest4PTarget(active4P, candidates, w, h)
+            assertTrue(
+                "On ${w}x${h} expected collinear ray ally ($rayNear or $rayFar), got $chosen",
+                chosen == rayNear || chosen == rayFar
+            )
+        }
+    }
+
+    @Test
+    fun missingActiveBadgeDoesNotReuseStaleCachedPositionAcrossRooms() {
+        val vision = CombatVision()
+        val blankRoom = RgbImage(540, 960, IntArray(540 * 960) { argb(40, 50, 40) })
+        // Without any badge for slot 3 on the current room frame, computeAllyAim must return null
+        // (never reusing a stale cached position from an earlier room).
+        val aim = vision.computeAllyAim(blankRoom, expectedSlotIndex = 3)
+        assertEquals(null, aim)
+    }
+
     private fun drawCircle(img: RgbImage, cx: Int, cy: Int, r: Int, color: Int) {
         val r2 = r * r
         for (y in (cy - r)..(cy + r)) {

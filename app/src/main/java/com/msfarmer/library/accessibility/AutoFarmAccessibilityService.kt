@@ -67,6 +67,21 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         return dispatchPath(path, safeDuration)
     }
 
+    override suspend fun longPress(point: NormalizedPoint, durationMs: Long): Boolean {
+        val (w, h) = screenDimensions()
+        val px = CoordinateMapper.toPixelPoint(point, w, h)
+        // Zero jitter & zero drift so long-press SHORT CUT stays squarely on the target button
+        val x = px.x.coerceIn(2, w - 3).toFloat()
+        val y = px.y.coerceIn(2, h - 3).toFloat()
+        val safeDuration = durationMs.coerceIn(1000L, 2500L)
+
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + 0.5f, y + 0.5f)
+        }
+        return dispatchPath(path, safeDuration)
+    }
+
     override suspend fun swipe(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean {
         val (w, h) = screenDimensions()
         val p0 = CoordinateMapper.toPixelPoint(start, w, h)
@@ -111,15 +126,24 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         val sy = p0.y.coerceIn(4, maxSafePxY).toFloat()
         val ex = p1.x.coerceIn(4, w - 5).toFloat()
         val ey = p1.y.coerceIn(4, maxSafePxY).toFloat()
-        val safeDuration = durationMs.coerceIn(280L, 500L)
+        val safeDuration = durationMs.coerceIn(320L, 520L)
 
-        // Single atomic StrokeDescription (willContinue = false):
-        // Guarantees Android delivers ACTION_DOWN -> MOVE -> ACTION_UP atomically without
-        // Android 8/9 continueStroke(zero-length) bugs that can strand ACTION_DOWN and freeze
-        // Monster Strike's Gauge Shot bar on emulators.
+        // Single atomic StrokeDescription (willContinue = false) with a 2px terminal micro-extension
+        // along the exact pull unit vector so Android delivers ACTION_DOWN -> MOVE -> ACTION_UP
+        // atomically without Android 8/9 continueStroke stuck-touch bugs or angle distortion.
+        val dx = ex - sx
+        val dy = ey - sy
+        val len = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
         val dragPath = Path().apply {
             moveTo(sx, sy)
             lineTo(ex, ey)
+            if (len > 1f) {
+                val ux = dx / len
+                val uy = dy / len
+                val extX = (ex + ux * 2f).coerceIn(4f, (w - 5).toFloat())
+                val extY = (ey + uy * 2f).coerceIn(4f, maxSafePxY.toFloat())
+                lineTo(extX, extY)
+            }
         }
         return dispatchPath(dragPath, safeDuration)
     }

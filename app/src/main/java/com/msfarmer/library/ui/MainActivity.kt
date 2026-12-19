@@ -716,13 +716,13 @@ private fun EfficiencySettingsScreen(
                     valueRange = 60f..115f
                 )
 
-                Text("彈射拖曳時間：${settings.dragDurationMs} ms (280..500)", fontSize = 13.sp)
+                Text("彈射拖曳時間：${settings.dragDurationMs} ms (300..520)", fontSize = 13.sp)
                 Slider(
                     value = settings.dragDurationMs.toFloat(),
                     onValueChange = { v ->
                         scope.launch { runtime.settingsRepository.updateSettings { it.copy(dragDurationMs = v.roundToInt().toLong()) } }
                     },
-                    valueRange = 280f..500f
+                    valueRange = 300f..520f
                 )
             }
         }

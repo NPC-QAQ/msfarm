@@ -108,7 +108,7 @@ class SettingsRepository(private val context: Context) {
             orbsPerClear = prefs[Keys.ORBS_PER_CLEAR] ?: 1,
             matchThreshold = prefs[Keys.MATCH_THRESHOLD] ?: 0.85f,
             tapDurationMs = prefs[Keys.TAP_DURATION_MS] ?: 75L,
-            dragDurationMs = prefs[Keys.DRAG_DURATION_MS] ?: 330L
+            dragDurationMs = prefs[Keys.DRAG_DURATION_MS] ?: 380L
         ).sanitized()
     }
 

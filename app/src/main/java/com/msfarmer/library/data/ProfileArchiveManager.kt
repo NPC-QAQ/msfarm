@@ -199,7 +199,7 @@ object ProfileArchiveManager {
             orbsPerClear = sObj.optInt("orbsPerClear", 1),
             matchThreshold = sObj.optDouble("matchThreshold", 0.85).toFloat(),
             tapDurationMs = sObj.optLong("tapDurationMs", 75L),
-            dragDurationMs = sObj.optLong("dragDurationMs", 330L)
+            dragDurationMs = sObj.optLong("dragDurationMs", 380L)
         ).sanitized()
 
         val tapPoints = mutableMapOf<TapPointId, NormalizedPoint>()

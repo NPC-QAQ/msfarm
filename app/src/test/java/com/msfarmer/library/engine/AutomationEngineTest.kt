@@ -23,12 +23,17 @@ class AutomationEngineTest {
 
     private class FakeDispatcher : GestureDispatcher {
         val taps = mutableListOf<NormalizedPoint>()
+        val longPresses = mutableListOf<Pair<NormalizedPoint, Long>>()
         val swipes = mutableListOf<Pair<NormalizedPoint, NormalizedPoint>>()
         val slingshots = mutableListOf<Pair<NormalizedPoint, NormalizedPoint>>()
 
         override fun isReady(): Boolean = true
         override suspend fun tap(point: NormalizedPoint, durationMs: Long): Boolean {
             taps.add(point)
+            return true
+        }
+        override suspend fun longPress(point: NormalizedPoint, durationMs: Long): Boolean {
+            longPresses.add(point to durationMs)
             return true
         }
         override suspend fun swipe(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean {
@@ -456,7 +461,7 @@ class AutomationEngineTest {
         val engine = AutomationEngine(
             frameProvider = { if (frames.isNotEmpty()) frames.removeFirst() else solidPlayfieldFrame(210, 210, 210) },
             templatesProvider = { emptyMap() },
-            settingsProvider = { AppSettings() },
+            settingsProvider = { AppSettings(combatAimingStrategy = com.msfarmer.library.model.CombatAimingStrategy.CYCLE_ANGLES) },
             tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
             gestureDispatcherProvider = { dispatcher },
             frameMatcher = FrameMatcher { _, _, _ -> mapOf(matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)) },
@@ -512,5 +517,27 @@ class AutomationEngineTest {
         assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in resultsTemplates)
         assertTrue(TemplateId.NETWORK_ERROR_RETRY_BTN in resultsTemplates)
         assertTrue(TemplateId.DATE_CHANGE_POPUP in resultsTemplates)
+    }
+
+    @Test
+    fun homeAdventureButtonTriggersLongPressShortcutWhileAdventureLibraryFallsBackToTap() = runTest {
+        val (engine, dispatcher, matches) = buildHarness(stepMs = 1_200L)
+        setState(engine, FarmState.POST_QUEST_RESULTS)
+
+        // 1. HOME_ADVENTURE_BTN -> MUST trigger longPress(..., 1500L), NOT tap(...)
+        matches().clear()
+        matches() += matched(TemplateId.HOME_ADVENTURE_BTN, 0.50f, 0.79f)
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.longPresses.size)
+        assertEquals(NormalizedPoint(0.50f, 0.79f), dispatcher.longPresses.last().first)
+        assertEquals(AutomationEngine.HOME_SHORTCUT_HOLD_MS, dispatcher.longPresses.last().second)
+        assertTrue("HOME_ADVENTURE_BTN must not use short tap", dispatcher.taps.isEmpty())
+
+        // 2. Fallback: ADVENTURE_LIBRARY_BTN still triggers normal tap(...)
+        matches().clear()
+        matches() += matched(TemplateId.ADVENTURE_LIBRARY_BTN, 0.50f, 0.47f)
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.taps.size)
+        assertEquals(NormalizedPoint(0.50f, 0.47f), dispatcher.taps.last())
     }
 }

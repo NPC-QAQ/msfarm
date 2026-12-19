@@ -484,6 +484,50 @@ def pull_remote_shot_debug(adb: str, serial: str, shots_dir: Path, raw_dir: Path
     return pulled_shots, pulled_raw
 
 
+def write_status_heartbeat(
+    status_path: Path,
+    runs_done: int,
+    target_runs: int,
+    state: str,
+    shots: int,
+    anomalies: int,
+    finished: bool,
+    stop_reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "runsDone": runs_done,
+        "targetRuns": target_runs,
+        "state": state,
+        "shots": shots,
+        "anomalies": anomalies,
+        "finished": finished,
+        "stopReason": stop_reason,
+        "updatedAt": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    status_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return payload
+
+
+def evaluate_stream_stop(
+    to_state: str,
+    has_started: bool,
+    stop_on_pause: bool,
+    paused_duration_s: float = 0.0,
+    max_pause_s: float = 120.0,
+) -> Optional[str]:
+    """Decides whether a live stream should exit early on STOPPED or prolonged PAUSED."""
+    if not has_started:
+        return None
+    if to_state == "STOPPED":
+        return "bot_stopped"
+    if to_state == "PAUSED":
+        if stop_on_pause:
+            return "bot_paused"
+        if paused_duration_s > max_pause_s:
+            return "bot_paused_timeout"
+    return None
+
+
 def run_live_collection(args: argparse.Namespace) -> int:
     adb = find_adb(args.adb)
     serial = select_device(adb, args.serial)
@@ -496,6 +540,7 @@ def run_live_collection(args: argparse.Namespace) -> int:
     snaps_dir = session_dir / "live_snaps"
     for d in (shots_dir, raw_dir, snaps_dir):
         d.mkdir(parents=True, exist_ok=True)
+    status_path = session_dir / "status.json"
 
     print(f"[collector] Device       : {serial} ({adb})", flush=True)
     print(f"[collector] Session dir  : {session_dir}", flush=True)
@@ -504,6 +549,7 @@ def run_live_collection(args: argparse.Namespace) -> int:
     # Clear old remote shot_debug files and clear logcat
     adb_cmd(adb, serial, "shell", "rm", "-f", f"{REMOTE_SHOT_DIR}/*.jpg", f"{REMOTE_SHOT_DIR}/*.png", check=False)
     adb_cmd(adb, serial, "logcat", "-c", check=True)
+    write_status_heartbeat(status_path, 0, args.target_runs, "IDLE", 0, 0, finished=False, stop_reason=None)
     print("[collector] Cleared remote shot_debug and logcat. Press Play on the floating HUD!", flush=True)
 
     snap_worker = SnapWorker(adb=adb, serial=serial, live_snaps_dir=snaps_dir, min_interval_s=2.5)
@@ -527,13 +573,27 @@ def run_live_collection(args: argparse.Namespace) -> int:
     anomalies_count = 0
     reward_snaps_taken = 0
     has_started = False
+    paused_since: Optional[float] = None
     stop_reason = "completed"
+    state_lock = threading.Lock()
 
     def watchdog_timer() -> None:
         nonlocal stop_reason
         while proc.poll() is None:
-            if time.monotonic() >= deadline:
+            now_mono = time.monotonic()
+            if now_mono >= deadline:
                 stop_reason = f"timeout_{args.max_minutes}m"
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                break
+            with state_lock:
+                p_since = paused_since
+                started = has_started
+            if started and p_since is not None and (now_mono - p_since) > 120.0:
+                stop_reason = "bot_paused_timeout"
+                print("\n[collector] Bot remained PAUSED for >120s; stopping collection.", flush=True)
                 try:
                     proc.terminate()
                 except Exception:
@@ -554,43 +614,83 @@ def run_live_collection(args: argparse.Namespace) -> int:
                 if not stripped:
                     continue
 
+                heartbeat_dirty = False
                 m_state = RE_STATE.search(stripped)
                 if m_state:
                     _from_s, to_s = m_state.group(1), m_state.group(2)
                     current_state = to_s
-                    if to_s not in ("IDLE", "STOPPED", "PAUSED"):
-                        has_started = True
+                    heartbeat_dirty = True
+                    with state_lock:
+                        if to_s not in ("IDLE", "STOPPED", "PAUSED"):
+                            has_started = True
+                            paused_since = None
+                        elif to_s == "PAUSED" and has_started and paused_since is None:
+                            paused_since = time.monotonic()
+                        p_dur = (time.monotonic() - paused_since) if paused_since is not None else 0.0
+                        started_now = has_started
+
                     if to_s == "POST_QUEST_RESULTS" and reward_snaps_taken < 3:
                         reward_snaps_taken += 1
                         snap_worker.request_snap(f"reward_run{reward_snaps_taken:02d}.png", bypass_rate_limit=True)
-                    if has_started and to_s in ("STOPPED", "PAUSED"):
-                        stop_reason = f"bot_{to_s.lower()}"
-                        print(f"\n[collector] Bot entered {to_s}; stopping collection.", flush=True)
+
+                    early = evaluate_stream_stop(
+                        to_state=to_s,
+                        has_started=started_now,
+                        stop_on_pause=args.stop_on_pause,
+                        paused_duration_s=p_dur,
+                    )
+                    if early is not None:
+                        stop_reason = early
+                        print(f"\n[collector] Bot entered {to_s} ({early}); stopping collection.", flush=True)
                         break
 
                 m_shot = RE_SHOT.search(stripped)
                 if m_shot:
                     shots_count += 1
+                    heartbeat_dirty = True
                     if m_shot.group(4) == "FALLBACK":
                         anomalies_count += 1
                         snap_worker.request_anomaly_snap(current_state, f"fallback_t{m_shot.group(2)}_{m_shot.group(3)}P")
 
                 m_done = RE_RUN_DONE.search(stripped)
                 if m_done:
-                    runs_done = int(m_done.group(1))
+                    new_runs = int(m_done.group(1))
+                    if new_runs > runs_done:
+                        runs_done = new_runs
+                        heartbeat_dirty = True
+                        now_str = dt.datetime.now().strftime("%H:%M:%S")
+                        print(
+                            f"\n[collector] [{now_str}] Completed run {runs_done}/{args.target_runs} "
+                            f"(clearSec={m_done.group(2)}s, turns={m_done.group(3)}, shots={shots_count}, anomalies={anomalies_count})",
+                            flush=True,
+                        )
 
                 # Event-triggered anomaly snaps
                 m_anom = RE_ANOMALY.search(stripped)
                 if m_anom:
                     anomalies_count += 1
+                    heartbeat_dirty = True
                     snap_worker.request_anomaly_snap(m_anom.group(1), m_anom.group(2))
                 elif any(
                     tok in stripped
                     for tok in ("Shot did not trigger motion", "看門狗", "自動暫停", "派發失敗", "AndroidRuntime")
                 ):
                     anomalies_count += 1
+                    heartbeat_dirty = True
                     reason_tok = "crash" if "AndroidRuntime" in stripped else "event"
                     snap_worker.request_anomaly_snap(current_state, reason_tok)
+
+                if heartbeat_dirty:
+                    write_status_heartbeat(
+                        status_path,
+                        runs_done,
+                        args.target_runs,
+                        current_state,
+                        shots_count,
+                        anomalies_count,
+                        finished=False,
+                        stop_reason=None,
+                    )
 
                 print(
                     f"\r[Run {runs_done}/{args.target_runs} | State={current_state:<20} | Shots={shots_count:<3} | Anomalies={anomalies_count:<2}]",
@@ -631,9 +731,20 @@ def run_live_collection(args: argparse.Namespace) -> int:
     report_json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     summary_md = render_summary_markdown(report, session_dir)
     summary_md_path.write_text(summary_md, encoding="utf-8")
+    write_status_heartbeat(
+        status_path,
+        runs_done,
+        args.target_runs,
+        current_state,
+        shots_count,
+        anomalies_count,
+        finished=True,
+        stop_reason=stop_reason,
+    )
 
     print(f"\n[collector] Saved JSON report : {report_json_path}", flush=True)
     print(f"[collector] Saved MD summary  : {summary_md_path}", flush=True)
+    print(f"[collector] Updated heartbeat : {status_path} (finished=true)", flush=True)
     return 0
 
 
@@ -686,13 +797,32 @@ def run_self_test() -> int:
     assert report["top3TimeSinks"][1]["state"] == "POST_QUEST_RESULTS", report["top3TimeSinks"]
 
     with tempfile.TemporaryDirectory() as tmp:
-        md = render_summary_markdown(report, Path(tmp) / "session_test")
+        tmp_dir = Path(tmp) / "session_test"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        md = render_summary_markdown(report, tmp_dir)
         assert "## 2. Per-State Time Breakdown" in md
         assert "## 3. Combat Aiming Scorecard" in md
         assert "raw_003_t2_4P_FALLBACK.png" in md
         assert "anomaly_001_IN_COMBAT_force_resume_combat.png" in md
 
-    print("[self-test] PASS: all parser, scorecard, bottleneck & markdown assertions passed!", flush=True)
+        # Verify status.json heartbeat schema & transient PAUSED behavior
+        st_path = tmp_dir / "status.json"
+        hb1 = write_status_heartbeat(st_path, 1, 8, "PAUSED", 5, 1, finished=False, stop_reason=None)
+        assert hb1["finished"] is False and hb1["stopReason"] is None
+        loaded1 = json.loads(st_path.read_text(encoding="utf-8"))
+        assert loaded1["runsDone"] == 1 and loaded1["targetRuns"] == 8 and loaded1["finished"] is False
+
+        # Transient PAUSED (< 120s, stop_on_pause=False) must NOT abort collection
+        assert evaluate_stream_stop("PAUSED", has_started=True, stop_on_pause=False, paused_duration_s=15.0) is None
+        # Prolonged PAUSED (> 120s) or explicit --stop-on-pause or STOPPED DOES abort cleanly
+        assert evaluate_stream_stop("PAUSED", has_started=True, stop_on_pause=False, paused_duration_s=125.0) == "bot_paused_timeout"
+        assert evaluate_stream_stop("PAUSED", has_started=True, stop_on_pause=True, paused_duration_s=0.0) == "bot_paused"
+        assert evaluate_stream_stop("STOPPED", has_started=True, stop_on_pause=False, paused_duration_s=0.0) == "bot_stopped"
+
+        hb2 = write_status_heartbeat(st_path, 8, 8, "LIBRARY_LIST", 56, 2, finished=True, stop_reason="target_runs_reached")
+        assert hb2["finished"] is True and hb2["stopReason"] == "target_runs_reached"
+
+    print("[self-test] PASS: all parser, scorecard, bottleneck, heartbeat & pause assertions passed!", flush=True)
     return 0
 
 
@@ -700,6 +830,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Automated 5-10 run ADB live sample collector & bottleneck analyzer.")
     parser.add_argument("--target-runs", type=int, default=8, help="Number of completed runs before auto-stop (default: 8).")
     parser.add_argument("--max-minutes", type=float, default=18.0, help="Hard safety timeout in minutes (default: 18).")
+    parser.add_argument("--stop-on-pause", action="store_true", help="Stop immediately when bot enters PAUSED (default: wait up to 120s for resume).")
     parser.add_argument("--serial", help="Optional ADB device serial.")
     parser.add_argument("--adb", help="Optional explicit path to adb executable.")
     parser.add_argument("--out-root", default="debug_out/sessions", help="Output root directory (default: debug_out/sessions).")
