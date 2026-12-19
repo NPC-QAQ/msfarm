@@ -51,5 +51,13 @@ When the user says **"start watching"**:
 - **Auxiliary (7):** `CONFIRM_YES_BTN`, `BACK_TO_LIST_BTN`, `DATE_CHANGE_POPUP`, `NO_QUESTS_LEFT`, `CONTINUE_POPUP`, `CLEAR_BANNER`, `DIFFICULTY_BTN`, `DIFFICULTY_DETAIL_BTN`
 - **Profile Archive Format:** `debug_out/auto_calibrated_profile.zip` contains `profile.json` (`schemaVersion: 2`) and `templates/<TEMPLATE_ID>.png`, matching `ProfileArchiveManager.importFromZip`.
 
+## 5–10 Run Empirical Sampling & Tuning
+When the user says **"collect 5 runs"** (or **8 / 10 runs**):
+1. Verify ADB is connected and deploy the latest build (`python tools/adb_dev_loop.py deploy`).
+2. Start `python tools/collect_session_samples.py --target-runs <N>` in the terminal and tell the user to set `Max Runs = <N>` in the app and press **Play** on the floating HUD.
+3. Wait for the collector to finish, read `session_summary.md`, and visually inspect the worst `4P`, `FALLBACK`, and `live_snaps/anomaly_*.png` images.
+4. Promote any new failure/popup frames from `raw_anomalies/` or `live_snaps/` into `test_fixtures/` so future offline `VisionReplayHarnessTest` runs permanently guard against those regressions.
+5. Summarize concrete findings (top latency bottlenecks + aiming failure causes) before proposing code changes.
+
 ## GitHub Sync Rule
 - After every verified code/template update to this project, commit the changes with a clear message and push to `https://github.com/NPC-QAQ/msfarm.git` (`origin`).

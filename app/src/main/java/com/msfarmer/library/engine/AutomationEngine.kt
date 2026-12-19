@@ -190,7 +190,7 @@ class AutomationEngine(
 
     fun pause(reason: String = "使用者手動暫停") {
         if (!_snapshot.value.isRunning) return
-        logRepository.append(currentState, "暫停：$reason", "WARN")
+        logRepository.append(currentState, "暫停：$reason [STATE] from=${currentState.name} to=PAUSED", "WARN")
         publishSnapshot(isRunning = true, isPaused = true, reason = reason)
     }
 
@@ -200,31 +200,41 @@ class AutomationEngine(
         stateEnteredAtMs = now
         watchdogDismissAttempted = false
         networkRetryCount = 0
-        logRepository.append(currentState, "繼續執行")
+        logRepository.append(currentState, "繼續執行 [STATE] from=PAUSED to=${currentState.name}")
         publishSnapshot(isRunning = true, isPaused = false, reason = "運作中")
     }
 
     fun stop(reason: String = "使用者手動停止") {
+        val prev = currentState
         loopJob?.cancel()
         loopJob = null
         currentState = FarmState.STOPPED
         resetTransientFlags()
-        logRepository.append(FarmState.STOPPED, "停止：$reason", "INFO")
+        logRepository.append(FarmState.STOPPED, "停止：$reason [STATE] from=${prev.name} to=STOPPED", "INFO")
         publishSnapshot(isRunning = false, isPaused = false, reason = reason)
     }
 
     private fun stopWithAlert(title: String, reason: String) {
+        val prev = currentState
         loopJob?.cancel()
         loopJob = null
         currentState = FarmState.STOPPED
         resetTransientFlags()
-        logRepository.append(FarmState.STOPPED, "安全停止：$reason", "WARN")
+        logRepository.append(
+            FarmState.STOPPED,
+            "安全停止：$reason [STATE] from=${prev.name} to=STOPPED [ANOMALY] state=${prev.name} reason=stopped",
+            "WARN"
+        )
         publishSnapshot(isRunning = false, isPaused = false, reason = reason)
         onAlert(title, reason)
     }
 
     private fun pauseWithAlert(title: String, reason: String) {
-        logRepository.append(currentState, "安全暫停：$reason", "WARN")
+        logRepository.append(
+            currentState,
+            "安全暫停：$reason [STATE] from=${currentState.name} to=PAUSED [ANOMALY] state=${currentState.name} reason=paused",
+            "WARN"
+        )
         publishSnapshot(isRunning = true, isPaused = true, reason = reason)
         onAlert(title, reason)
     }
@@ -990,7 +1000,7 @@ class AutomationEngine(
         if (forceResumeCombat && playfieldSettlement.consecutiveStillFrames < REQUIRED_STILL_FRAMES) {
             logRepository.append(
                 currentState,
-                "場地特效持續動畫超過 ${COMBAT_IDLE_FORCE_SHOT_MS / 1000}s（delta=${"%.1f".format(motionDelta)}），自動恢復彈射",
+                "場地特效持續動畫超過 ${COMBAT_IDLE_FORCE_SHOT_MS / 1000}s（delta=${"%.1f".format(motionDelta)}），自動恢復彈射 [ANOMALY] state=${currentState.name} reason=force_resume_combat",
                 "WARN"
             )
             lastCombatShotAtMs = now
@@ -1028,13 +1038,17 @@ class AutomationEngine(
                 )
             )
         }
+        val dispatched = dispatcher.slingshotDrag(drag.start, drag.end, settings.dragDurationMs)
         logRepository.append(
             currentState,
-            "T${currentTurnCount + 1} [${activeSlotIdx + 1}P|${shotDecision.mode}|c=${"%.2f".format(shotDecision.confidence)}] 彈射 ${drag.launchAngleDeg.toInt()}° (${"%.2f".format(drag.start.x)},${"%.2f".format(drag.start.y)}) -> (${"%.2f".format(drag.end.x)},${"%.2f".format(drag.end.y)})"
+            "T${currentTurnCount + 1} [${activeSlotIdx + 1}P|${shotDecision.mode}|c=${"%.2f".format(shotDecision.confidence)}] 彈射 ${drag.launchAngleDeg.toInt()}° (${"%.2f".format(drag.start.x)},${"%.2f".format(drag.start.y)}) -> (${"%.2f".format(drag.end.x)},${"%.2f".format(drag.end.y)}) [SHOT] run=${completedRuns + 1} turn=${currentTurnCount + 1} slot=${activeSlotIdx + 1} mode=${shotDecision.mode} conf=${"%.2f".format(shotDecision.confidence)} angle=${"%.1f".format(drag.launchAngleDeg)} dispatched=$dispatched"
         )
-        val dispatched = dispatcher.slingshotDrag(drag.start, drag.end, settings.dragDurationMs)
         if (!dispatched) {
-            logRepository.append(currentState, "彈射拖曳手勢派發失敗或被系統取消 (T${currentTurnCount + 1})", "WARN")
+            logRepository.append(
+                currentState,
+                "彈射拖曳手勢派發失敗或被系統取消 (T${currentTurnCount + 1}) [ANOMALY] state=${currentState.name} reason=slingshot_dispatch_failed",
+                "WARN"
+            )
         }
         lastActionAtMs = now
 
@@ -1063,13 +1077,17 @@ class AutomationEngine(
             val afterNow = clockMs()
             lastCombatShotAtMs = afterNow
             postLaunchWaitUntilMs = afterNow + POST_LAUNCH_SETTLE_WAIT_MS
+            logRepository.append(
+                currentState,
+                "發射確認 (spike=${"%.1f".format(maxSpike)}) [SHOT_RESULT] launched=true spike=${"%.1f".format(maxSpike)}"
+            )
             publishTelemetry(afterNow)
         } else {
             consecutiveLowDiffShots++
             playfieldSettlement.reset()
             logRepository.append(
                 currentState,
-                "Shot did not trigger motion (mid-transition/enemy turn), retrying (delta=${"%.1f".format(maxSpike)})",
+                "Shot did not trigger motion (mid-transition/enemy turn), retrying (delta=${"%.1f".format(maxSpike)}) [SHOT_RESULT] launched=false spike=${"%.1f".format(maxSpike)}",
                 "WARN"
             )
         }
@@ -1388,7 +1406,7 @@ class AutomationEngine(
         val stuckMs = now - stateEnteredAtMs
         if (stuckMs > NON_COMBAT_PAUSE_MS) {
             val topStr = topMatches.joinToString { "${it.templateId.name}:${"%.2f".format(it.score)}" }
-            logRepository.append(currentState, "看門狗逾時 (>50s) top5=[$topStr]", "ERROR")
+            logRepository.append(currentState, "看門狗逾時 (>50s) top5=[$topStr] [ANOMALY] state=${currentState.name} reason=watchdog_timeout", "ERROR")
             pauseWithAlert("狀態卡住已暫停", "在「${currentState.labelZh}」停留超過 50 秒，已自動暫停")
             return true
         }
@@ -1396,7 +1414,7 @@ class AutomationEngine(
         if (stuckMs > NON_COMBAT_RECOVER_MS && !watchdogDismissAttempted) {
             watchdogDismissAttempted = true
             val topStr = topMatches.joinToString { "${it.templateId.name}:${"%.2f".format(it.score)}" }
-            logRepository.append(currentState, "看門狗觸發 (>30s) top5=[$topStr]", "WARN")
+            logRepository.append(currentState, "看門狗觸發 (>30s) top5=[$topStr] [ANOMALY] state=${currentState.name} reason=watchdog_recover", "WARN")
             val dismiss = matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
                 ?: matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.takeIf { it.matched }
                 ?: matches[TemplateId.BACK_TO_LIST_BTN]?.takeIf { it.matched }
@@ -1430,12 +1448,14 @@ class AutomationEngine(
         if (currentRunEnteredCombat && !currentRunAborted) {
             completedRuns++
             estimatedOrbs += settings.orbsPerClear
-            if (questStartedAtMs > 0L) {
-                totalClearDurationMs += (now - questStartedAtMs).coerceAtLeast(1000L)
+            val clearDurMs = if (questStartedAtMs > 0L) (now - questStartedAtMs).coerceAtLeast(1000L) else 0L
+            if (clearDurMs > 0L) {
+                totalClearDurationMs += clearDurMs
             }
+            val clearSec = clearDurMs / 1000.0
             logRepository.append(
                 FarmState.POST_QUEST_RESULTS,
-                "通關成功！累計 $completedRuns 場，預估寶珠 +${settings.orbsPerClear}（總計 $estimatedOrbs 顆）"
+                "通關成功！累計 $completedRuns 場，預估寶珠 +${settings.orbsPerClear}（總計 $estimatedOrbs 顆） [RUN_DONE] runs=$completedRuns clearSec=${"%.1f".format(clearSec)} turns=$currentTurnCount"
             )
         }
         currentRunEnteredCombat = false
@@ -1495,7 +1515,7 @@ class AutomationEngine(
         currentState = next
         stateEnteredAtMs = clockMs()
         watchdogDismissAttempted = false
-        logRepository.append(next, "${prev.shortCode} -> ${next.shortCode}：$reason")
+        logRepository.append(next, "${prev.shortCode} -> ${next.shortCode}：$reason [STATE] from=${prev.name} to=${next.name}")
         _snapshot.value = _snapshot.value.copy(
             state = next,
             lastReason = reason

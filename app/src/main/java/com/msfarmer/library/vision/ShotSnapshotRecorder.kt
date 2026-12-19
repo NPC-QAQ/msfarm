@@ -22,12 +22,15 @@ data class ShotDebugMetadata(
 )
 
 /**
- * Saves downscaled annotated JPEGs (shot_01.jpg .. rolling last 12) into
+ * Saves downscaled annotated JPEGs (shot_001.jpg .. rolling last 150) into
  * getExternalFilesDir("shot_debug") right before every live slingshot drag.
+ * When `saveRawOnAnomaly` is true, also saves clean unannotated full-res PNGs
+ * (`raw_NNN_t{turn}_{slot}P_{mode}.png`) on FALLBACK, 4P turns, or conf < 0.80.
  */
 class ShotSnapshotRecorder(
     private val outputDir: File?,
-    private val maxRollingShots: Int = 12
+    private val maxRollingShots: Int = 150,
+    private val saveRawOnAnomaly: Boolean = true
 ) {
     private val counter = AtomicInteger(0)
 
@@ -35,6 +38,28 @@ class ShotSnapshotRecorder(
         val dir = outputDir ?: return
         runCatching {
             if (!dir.exists()) dir.mkdirs()
+
+            val slotIdx = ((counter.getAndIncrement()) % maxRollingShots) + 1
+
+            // Save clean unannotated full-res PNG on anomaly/4P/low-confidence shots for offline replay fixtures
+            val shouldSaveRaw = saveRawOnAnomaly &&
+                (meta.mode == "FALLBACK" || meta.slotNumber == 4 || meta.confidence < 0.80f)
+            if (shouldSaveRaw) {
+                val rawBmp = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
+                try {
+                    rawBmp.setPixels(frame.pixels, 0, frame.width, 0, 0, frame.width, frame.height)
+                    val safeMode = meta.mode.replace(Regex("[^A-Za-z0-9_-]"), "")
+                    val rawFile = File(
+                        dir,
+                        "raw_%03d_t%d_%dP_%s.png".format(slotIdx, meta.turnNumber, meta.slotNumber, safeMode)
+                    )
+                    FileOutputStream(rawFile).use { fos ->
+                        rawBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    }
+                } finally {
+                    rawBmp.recycle()
+                }
+            }
 
             val downscaled = frame.downscaleToWidth(360)
             val w = downscaled.width
@@ -102,8 +127,7 @@ class ShotSnapshotRecorder(
             textPaint.color = Color.rgb(255, 220, 120)
             canvas.drawText(header2, 6f, 34f, textPaint)
 
-            val slotIdx = ((counter.getAndIncrement()) % maxRollingShots) + 1
-            val outFile = File(dir, "shot_%02d.jpg".format(slotIdx))
+            val outFile = File(dir, "shot_%03d.jpg".format(slotIdx))
             FileOutputStream(outFile).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos)
             }
