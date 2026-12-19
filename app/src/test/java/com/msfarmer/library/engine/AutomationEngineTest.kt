@@ -381,13 +381,13 @@ class AutomationEngineTest {
         turnField.setInt(engine, 1)
 
         matches().clear() // Neither IN_BATTLE_ANCHOR nor BATTLE_MENU_BTN present
-        repeat(3) {
+        repeat(2) {
             engine.runSingleTick()
-            assertEquals("Should stay in IN_COMBAT before 4 missing frames", FarmState.IN_COMBAT, engine.snapshot.value.state)
+            assertEquals("Should stay in IN_COMBAT before 3 missing frames", FarmState.IN_COMBAT, engine.snapshot.value.state)
         }
 
         engine.runSingleTick()
-        assertEquals("Should hand off to POST_QUEST_RESULTS after 4 missing frames", FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
+        assertEquals("Should hand off to POST_QUEST_RESULTS after 3 missing frames", FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
         assertEquals(130L, engine.currentPollIntervalMs())
 
         // Boss cut-in recovery: if IN_BATTLE_ANCHOR reappears in POST_QUEST_RESULTS, bounce right back to IN_COMBAT

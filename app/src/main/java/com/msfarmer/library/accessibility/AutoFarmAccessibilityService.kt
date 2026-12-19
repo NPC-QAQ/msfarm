@@ -113,23 +113,32 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         val ey = p1.y.coerceIn(4, maxSafePxY).toFloat()
         val safeDuration = durationMs.coerceIn(450L, 550L)
 
-        // Smooth multi-point path with brief start/end micro-settle so emulators register
-        // the full slingshot pull vector cleanly before finger release.
-        val path = Path().apply {
+        // Two-stroke chained gesture (API 26+):
+        // Stroke 1 smoothly drags from (sx, sy) -> (ex, ey) with willContinue = true.
+        // Stroke 2 holds the finger stationary at (ex, ey) for AIM_LOCK_HOLD_MS (110ms) before
+        // releasing so Monster Strike's aim guide arrow locks cleanly on emulators & phones.
+        val holdMs = AIM_LOCK_HOLD_MS
+        val dragMs = (safeDuration - holdMs).coerceAtLeast(240L)
+        val dragPath = Path().apply {
             moveTo(sx, sy)
-            val steps = 4
-            for (i in 1..steps) {
-                val t = i.toFloat() / steps.toFloat()
-                lineTo(sx + (ex - sx) * t, sy + (ey - sy) * t)
-            }
             lineTo(ex, ey)
         }
-        return dispatchPath(path, safeDuration)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val holdPath = Path().apply {
+                moveTo(ex, ey)
+                lineTo(ex, ey)
+            }
+            val dragStroke = GestureDescription.StrokeDescription(dragPath, 0L, dragMs, true)
+            val holdStroke = dragStroke.continueStroke(holdPath, 0L, holdMs, false)
+            val dragged = dispatchStroke(dragStroke)
+            if (!dragged) return false
+            return dispatchStroke(holdStroke)
+        }
+        return dispatchPath(dragPath, safeDuration)
     }
 
-    private suspend fun dispatchPath(path: Path, durationMs: Long): Boolean =
+    private suspend fun dispatchStroke(stroke: GestureDescription.StrokeDescription): Boolean =
         suspendCancellableCoroutine { cont ->
-            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             val accepted = dispatchGesture(
                 gesture,
@@ -149,6 +158,9 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
             }
         }
 
+    private suspend fun dispatchPath(path: Path, durationMs: Long): Boolean =
+        dispatchStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+
     private fun screenDimensions(): Pair<Int, Int> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -165,6 +177,7 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
     companion object {
         const val JITTER_PX = 5
         const val MAX_SAFE_COMBAT_Y = 0.80f
+        const val AIM_LOCK_HOLD_MS = 110L
 
         @Volatile
         var instance: AutoFarmAccessibilityService? = null

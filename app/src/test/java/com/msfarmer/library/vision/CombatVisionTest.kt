@@ -191,7 +191,10 @@ class CombatVisionTest {
                 }
             }
         }
-        assertEquals(1, vision.detectActivePortraitSlot(frame2, previousFrame = frame1, expectedSlotIndex = 0))
+        // When expectedSlotIndex is provided, SS-ready pulsing on slot 1 must NOT hijack expectedSlotIndex!
+        assertEquals(0, vision.detectActivePortraitSlot(frame2, previousFrame = frame1, expectedSlotIndex = 0))
+        // When expectedSlotIndex is null, temporal border oscillation detects slot 1
+        assertEquals(1, vision.detectActivePortraitSlot(frame2, previousFrame = frame1, expectedSlotIndex = null))
     }
 
     private fun drawCircle(img: RgbImage, cx: Int, cy: Int, r: Int, color: Int) {

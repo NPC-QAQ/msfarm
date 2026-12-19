@@ -117,6 +117,13 @@ class CombatVision {
         previousFrame: RgbImage? = null,
         expectedSlotIndex: Int? = null
     ): Int {
+        // When deterministic team order (1P -> 2P -> 3P -> 4P) is known, ALWAYS trust it!
+        // An SS-ready portrait ("OK!") pulses its golden border every frame even on other
+        // characters' turns, so temporal border delta must NOT override expectedSlotIndex.
+        if (expectedSlotIndex != null) {
+            return expectedSlotIndex.coerceIn(0, 3)
+        }
+
         if (previousFrame != null && previousFrame.width == frame.width && previousFrame.height == frame.height) {
             val deltas = FloatArray(4) { slot ->
                 computePortraitBorderTemporalDelta(previousFrame, frame, slot)
@@ -139,13 +146,6 @@ class CombatVision {
             ) {
                 return bestSlot
             }
-            if (expectedSlotIndex != null) {
-                return expectedSlotIndex.coerceIn(0, 3)
-            }
-        }
-
-        if (expectedSlotIndex != null) {
-            return expectedSlotIndex.coerceIn(0, 3)
         }
 
         // Single-frame fallback without expectedSlotIndex (used by synthetic dark-background tests):
@@ -351,13 +351,9 @@ class CombatVision {
             assignUnitsToTeamSlots(units.map { it.hist }, pHists).mapValues { (_, uIdx) -> units[uIdx] }
         }
 
-        // Determine active slot: if a single badgeless unit was found, trust it; else trust expectedSlotIndex
-        val badgelessEntry = slotToUnit.entries.filter { !it.value.hasBadge }
-        val activeSlot = when {
-            badgelessEntry.size == 1 -> badgelessEntry.first().key
-            slotToUnit.containsKey(expected) -> expected
-            else -> return null
-        }
+        // Always trust deterministic team order (expectedSlotIndex) — NEVER let a histogram
+        // guess on an occluded unit override which character's turn it actually is!
+        val activeSlot = expected
         val activeUnit = slotToUnit[activeSlot] ?: return null
 
         // Team-Order Targeting Policy:
@@ -551,9 +547,11 @@ class CombatVision {
         existingUnits: List<Pair<Float, Float>>
     ): Pair<Float, Float>? {
         val playRect = CoordinateMapper.toPixelRect(PLAYFIELD_ROI, frame.width, frame.height)
-        val cols = 10
-        val rows = 12
-        var bestScore = 0.55f
+        val cols = 12
+        val rows = 14
+        // Strict threshold (>= 0.72) + non-uniform sprite contrast check prevents locking onto
+        // empty ice/sand floor tiles or enemies when a teammate's badge is occluded.
+        var bestScore = 0.72f
         var bestPt: Pair<Float, Float>? = null
         for (gy in 0 until rows) {
             val ny = (playRect.top + (gy + 0.5f) * playRect.height / rows) / frame.height.toFloat()
@@ -563,7 +561,7 @@ class CombatVision {
                     hypot((ex - nx).toDouble(), (ey - ny).toDouble()) < 0.08
                 }
                 if (tooClose) continue
-                val h = extractCircleColorHist(frame, nx, ny, 0.036f)
+                val h = extractCircleColorHist(frame, nx, ny, 0.034f)
                 val s = cosineSimilarity(h, targetHist)
                 if (s > bestScore) {
                     bestScore = s
@@ -589,6 +587,8 @@ class CombatVision {
                 val cx0 = (playfield.left + gx * cellW).coerceAtLeast(offsetPx)
                 val cx1 = (playfield.left + (gx + 1) * cellW).coerceAtMost(min(playfield.right, frame.width - offsetPx))
                 var outlinedRed = 0
+                var sumX = 0L
+                var sumY = 0L
                 var minRedX = Int.MAX_VALUE
                 var maxRedX = Int.MIN_VALUE
                 for (y in cy0 until cy1) {
@@ -602,6 +602,8 @@ class CombatVision {
                                     isBadgeWhite(frame.pixels[(y + offsetPx) * frame.width + x])
                             if (hasWhite) {
                                 outlinedRed++
+                                sumX += x
+                                sumY += y
                                 if (x < minRedX) minRedX = x
                                 if (x > maxRedX) maxRedX = x
                             }
@@ -614,23 +616,32 @@ class CombatVision {
                 val spanX = if (maxRedX >= minRedX) (maxRedX - minRedX + 1) else 0
                 val minSpanX = max(8, (frame.width * 0.032f).toInt())
                 if (outlinedRed >= minEdges && spanX >= minSpanX) {
-                    val nx = ((cx0 + cx1) * 0.5f / frame.width).coerceIn(0f, 1f)
-                    val ny = ((cy0 + cy1) * 0.5f / frame.height).coerceIn(0f, 1f)
+                    // Sub-cell pixel centroid of actual red+white badge pixels (eliminates ±25px grid snap!)
+                    val nx = (sumX.toFloat() / outlinedRed / frame.width).coerceIn(0f, 1f)
+                    val ny = (sumY.toFloat() / outlinedRed / frame.height).coerceIn(0f, 1f)
                     cells.add(RawCell(nx, ny, outlinedRed))
                 }
             }
         }
-        val out = mutableListOf<Pair<Float, Float>>()
+        // Weighted-centroid NMS: merge adjacent cells belonging to the same badge instead of snapping
+        data class Cluster(var sumX: Double, var sumY: Double, var weight: Double) {
+            val nx: Float get() = (sumX / weight).toFloat()
+            val ny: Float get() = (sumY / weight).toFloat()
+        }
+        val clusters = mutableListOf<Cluster>()
         for (cand in cells.sortedByDescending { it.count }) {
-            val tooClose = out.any { (ex, ey) ->
-                hypot((ex - cand.nx).toDouble(), (ey - cand.ny).toDouble()) < 0.11
+            val match = clusters.firstOrNull { cl ->
+                hypot((cl.nx - cand.nx).toDouble(), (cl.ny - cand.ny).toDouble()) < 0.11
             }
-            if (!tooClose) {
-                out.add(cand.nx to cand.ny)
-                if (out.size >= 4) break
+            if (match != null) {
+                match.sumX += cand.nx * cand.count
+                match.sumY += cand.ny * cand.count
+                match.weight += cand.count
+            } else if (clusters.size < 4) {
+                clusters.add(Cluster(cand.nx * cand.count.toDouble(), cand.ny * cand.count.toDouble(), cand.count.toDouble()))
             }
         }
-        return out
+        return clusters.map { it.nx to it.ny }
     }
 
     private fun detectAllyBadgesAim(frame: RgbImage, expectedSlotIndex: Int?): AllyAimResult? {
@@ -1049,7 +1060,7 @@ class CombatVision {
         val PLAYFIELD_MOTION_ROI = NormalizedRect(0.05f, 0.14f, 0.95f, 0.72f)
 
         const val STILL_DELTA_THRESHOLD = 5.5f
-        const val LAUNCH_SPIKE_THRESHOLD = 7.0f
+        const val LAUNCH_SPIKE_THRESHOLD = 9.5f
         const val TEMPORAL_BORDER_MIN_DELTA = 10.0f
         const val MIN_CARDINAL_OFFSET_DEG = 12.0
         const val DIRECT_AIM_MIN_CARDINAL_DEG = 3.5

@@ -1128,19 +1128,9 @@ class AutomationEngine(
                 }
             }
             CombatAimingStrategy.SMART_ALLY_AIM -> {
-                // Turn 1 fixed opening: 1st always spawns bottom-left and 2nd/3rd/4th line up horizontally,
-                // so a clean +16° up-right sweep reliably tags 2-3 allies without blob-detection risk.
-                if (nextTurn == 1) {
-                    val drag = combatVision.buildSafeSlingshotForLaunchAngle(
-                        launchAngleDeg = TURN1_FIXED_SWEEP_ANGLE_DEG,
-                        startX = startX,
-                        startY = startY,
-                        pullDistance = pullHeightFrac,
-                        screenWidth = frame.width,
-                        screenHeight = frame.height
-                    )
-                    return ShotDecision(drag = drag, mode = "FIXED", confidence = 1f, aimResult = null)
-                }
+                // Let CombatVision compute the real Turn 1 vector (1P -> 4P with 3.5° micro-tilt)
+                // instead of hardcoding 16° (which flew over 3rd and 4th).
+                // If Turn 1 detection fails below, we fall back to a shallow 7.5° sweep.
             }
         }
 
@@ -1183,15 +1173,27 @@ class AutomationEngine(
             return ShotDecision(drag = drag, mode = "SMART", confidence = aim.confidence, aimResult = aim)
         }
 
-        val fallbackAngle = nextCycleAngle()
-        val drag = combatVision.buildSafeSlingshotForLaunchAngle(
-            launchAngleDeg = fallbackAngle,
-            startX = startX,
-            startY = startY,
-            pullDistance = pullHeightFrac,
-            screenWidth = frame.width,
-            screenHeight = frame.height
-        )
+        val drag = if (nextTurn == 1 && settings.combatAimingStrategy == CombatAimingStrategy.SMART_ALLY_AIM) {
+            val rad = TURN1_FALLBACK_SWEEP_ANGLE_DEG * kotlin.math.PI / 180.0
+            combatVision.buildSafeSlingshotForUnitVector(
+                ux = kotlin.math.cos(rad),
+                uy = -kotlin.math.sin(rad),
+                screenWidth = frame.width,
+                screenHeight = frame.height,
+                startX = startX,
+                startY = startY,
+                pullHeightFraction = pullHeightFrac
+            )
+        } else {
+            combatVision.buildSafeSlingshotForLaunchAngle(
+                launchAngleDeg = nextCycleAngle(),
+                startX = startX,
+                startY = startY,
+                pullDistance = pullHeightFrac,
+                screenWidth = frame.width,
+                screenHeight = frame.height
+            )
+        }
         return ShotDecision(
             drag = drag,
             mode = "FALLBACK",
@@ -1326,25 +1328,36 @@ class AutomationEngine(
             lastActionAtMs = now
             postQuestSafeTapCount++
 
-            // Quick RESULT_OK_BTN ROI check right after every 2nd safe-zone tap (<200ms reaction)
+            // Quick OK ROI check right after every 2nd safe-zone tap (<200ms reaction):
+            // checks RESULT_OK_BTN, CLEAR_SUMMARY_OK_LEFT, and MODAL_OK_BTN!
             if (postQuestSafeTapCount % 2 == 0) {
-                val okTpl = templates[TemplateId.RESULT_OK_BTN]
-                val freshFrame = if (okTpl != null) frameProvider() else null
-                if (okTpl != null && freshFrame != null) {
+                val quickIds = listOf(
+                    TemplateId.RESULT_OK_BTN,
+                    TemplateId.CLEAR_SUMMARY_OK_LEFT,
+                    TemplateId.MODAL_OK_BTN
+                )
+                val presentTemplates = quickIds.mapNotNull { templates[it] }
+                val freshFrame = if (presentTemplates.isNotEmpty()) frameProvider() else null
+                if (freshFrame != null) {
                     val quickEngine = VisionEngine()
-                    val okMatch = quickEngine.matchTemplate(
-                        preparedFrame = quickEngine.prepareFrame(freshFrame),
-                        template = okTpl,
-                        threshold = settings.matchThreshold
-                    )
-                    if (okMatch.matched) {
-                        val afterNow = clockMs()
-                        performPostQuestButtonTap(
-                            dispatcher,
-                            NormalizedPoint(okMatch.centerNormX, okMatch.centerNormY),
-                            afterNow,
-                            "極速補偵測結算 OK"
+                    val preparedQuick = quickEngine.prepareFrame(freshFrame)
+                    for (okTpl in presentTemplates) {
+                        val okMatch = quickEngine.matchTemplate(
+                            preparedFrame = preparedQuick,
+                            template = okTpl,
+                            threshold = settings.matchThreshold
                         )
+                        if (okMatch.matched) {
+                            val afterNow = clockMs()
+                            performPostQuestButtonTap(
+                                dispatcher,
+                                NormalizedPoint(okMatch.centerNormX, okMatch.centerNormY),
+                                afterNow,
+                                "極速補偵測結算 OK (${okTpl.id.name})"
+                            )
+                            stateEnteredAtMs = afterNow
+                            break
+                        }
                     }
                 }
             }
@@ -1606,7 +1619,7 @@ class AutomationEngine(
         const val POST_QUEST_BTN_COOLDOWN_MAX_MS = 280L
         const val HOME_HUB_NAV_COOLDOWN_MS = 1500L
         const val HIGH_MOTION_COMBO_DELTA = 12.0f
-        const val MISSING_ANCHOR_HANDOFF_FRAMES = 4
+        const val MISSING_ANCHOR_HANDOFF_FRAMES = 3
         const val MIN_LAUNCH_SETTLE_MS = 2400L
         const val POST_LAUNCH_SETTLE_WAIT_MS = 2400L
         const val POST_SHOT_VERIFY_STEP_MS = 325L // 2 samples over 650ms
@@ -1636,7 +1649,7 @@ class AutomationEngine(
         const val GRID_5COL_TILE_HALF_W = 0.09f
         const val GRID_5COL_TILE_HALF_H = 0.05f
 
-        const val TURN1_FIXED_SWEEP_ANGLE_DEG = 16.0
+        const val TURN1_FALLBACK_SWEEP_ANGLE_DEG = 7.5
         val CYCLE_ANGLES_DEG = listOf(35.0, 145.0, 50.0, 130.0, 28.0, 152.0)
         val SAFE_TOP_NEUTRAL_SKIP = NormalizedPoint(0.50f, 0.14f)
 
