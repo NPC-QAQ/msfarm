@@ -252,9 +252,9 @@ enum class TemplateId(
     ),
     EXTRA_CHANCE_GIVE_UP_BTN(
         "EX 追加關卡「放棄」按鈕",
-        "框選過關後跳出「EXTRA CHANCE! 追加關卡」彈窗右側的橘色「放棄」按鈕",
+        "框選過關後跳出「EXTRA CHANCE! 追加關卡」彈窗右側（及二次確認左側）的橘色「放棄」按鈕",
         TemplateCategory.AUXILIARY,
-        NormalizedRect(0.48f, 0.52f, 0.90f, 0.74f)
+        NormalizedRect(0.12f, 0.52f, 0.90f, 0.78f)
     );
 
     val isRequiredCore: Boolean get() = category == TemplateCategory.REQUIRED_CORE
