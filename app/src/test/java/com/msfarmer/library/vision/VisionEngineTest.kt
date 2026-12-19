@@ -1,0 +1,188 @@
+package com.msfarmer.library.vision
+
+import com.msfarmer.library.model.NormalizedRect
+import com.msfarmer.library.model.TemplateId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VisionEngineTest {
+
+    private fun argb(r: Int, g: Int, b: Int): Int =
+        (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+
+    /**
+     * Synthesizes a button with a distinct text/icon stroke pattern on either an active orange
+     * background or a disabled greyed-out background with matching luminance contrast.
+     */
+    private fun drawButton(
+        img: RgbImage,
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
+        bgColor: Int,
+        fgColor: Int
+    ) {
+        for (y in top until (top + height)) {
+            for (x in left until (left + width)) {
+                val lx = x - left
+                val ly = y - top
+                val isBorder = lx < 2 || lx >= width - 2 || ly < 2 || ly >= height - 2
+                val isGlyph = (lx in (width / 5)..(width * 4 / 5) && (ly == height / 3 || ly == height * 2 / 3)) ||
+                    (ly in (height / 4)..(height * 3 / 4) && (lx == width / 3 || lx == width * 2 / 3))
+                img.pixels[y * img.width + x] = if (isBorder || isGlyph) fgColor else bgColor
+            }
+        }
+    }
+
+    private fun solidImage(w: Int, h: Int, color: Int): RgbImage =
+        RgbImage(w, h, IntArray(w * h) { color })
+
+    @Test
+    fun activeOrangeButtonMatchesWhileIdenticalGreyedOutButtonIsRejected() {
+        val engine = VisionEngine(analysisWidth = 360)
+        val fw = 360
+        val fh = 640
+        val btnL = 90
+        val btnT = 420
+        val btnW = 180
+        val btnH = 56
+
+        val activeOrange = argb(245, 130, 20)
+        val whiteText = argb(255, 255, 255)
+        // Disabled grey button with very similar luminance to orange (~149), identical glyph shape!
+        val disabledGrey = argb(148, 148, 148)
+
+        val activeFrame = solidImage(fw, fh, argb(25, 30, 45))
+        drawButton(activeFrame, btnL, btnT, btnW, btnH, activeOrange, whiteText)
+
+        val roi = CoordinateMapper.toNormalizedRect(
+            PixelRect(btnL, btnT, btnL + btnW, btnT + btnH),
+            fw,
+            fh
+        )
+        val templateImg = activeFrame.crop(PixelRect(btnL, btnT, btnL + btnW, btnT + btnH))
+        val template = VisionTemplate(
+            id = TemplateId.START_QUEST_BTN,
+            image = templateImg,
+            roi = roi,
+            sourceWidth = fw,
+            sourceHeight = fh
+        )
+
+        // 1. Active button must match with high confidence
+        val activeMatch = engine.matchTemplate(activeFrame, template, threshold = 0.85f)
+        assertTrue("Active colored button should match, got $activeMatch", activeMatch.matched)
+        assertTrue("Active score should be >= 0.90, got ${activeMatch.score}", activeMatch.score >= 0.90f)
+        assertEquals(roi.centerX, activeMatch.centerNormX, 0.02f)
+        assertEquals(roi.centerY, activeMatch.centerNormY, 0.02f)
+
+        // 2. Greyed-out disabled button with identical text shape must be REJECTED by RGB/chroma check
+        val disabledFrame = solidImage(fw, fh, argb(25, 30, 45))
+        drawButton(disabledFrame, btnL, btnT, btnW, btnH, disabledGrey, whiteText)
+
+        val disabledMatch = engine.matchTemplate(disabledFrame, template, threshold = 0.85f)
+        assertFalse("Greyed-out button must NOT match active orange button: $disabledMatch", disabledMatch.matched)
+        assertTrue("Disabled button color distance should be elevated", disabledMatch.colorDistance > 0.14f)
+    }
+
+    @Test
+    fun shiftedButtonWithinSearchMarginStillMatchesAndReportsShiftedCenter() {
+        val engine = VisionEngine(analysisWidth = 360, defaultSearchMargin = 0.06f)
+        val fw = 360
+        val fh = 640
+        val btnL = 100
+        val btnT = 300
+        val btnW = 140
+        val btnH = 44
+
+        val greenBg = argb(40, 185, 70)
+        val whiteText = argb(255, 255, 255)
+
+        val baseFrame = solidImage(fw, fh, argb(18, 22, 34))
+        drawButton(baseFrame, btnL, btnT, btnW, btnH, greenBg, whiteText)
+
+        val roi = CoordinateMapper.toNormalizedRect(
+            PixelRect(btnL, btnT, btnL + btnW, btnT + btnH),
+            fw,
+            fh
+        )
+        val template = VisionTemplate(
+            id = TemplateId.SOLO_PLAY_BTN,
+            image = baseFrame.crop(PixelRect(btnL, btnT, btnL + btnW, btnT + btnH)),
+            roi = roi,
+            sourceWidth = fw,
+            sourceHeight = fh
+        )
+
+        // Shift button by +10px X, +12px Y (within ±6% margin)
+        val shiftedFrame = solidImage(fw, fh, argb(18, 22, 34))
+        drawButton(shiftedFrame, btnL + 10, btnT + 12, btnW, btnH, greenBg, whiteText)
+
+        val res = engine.matchTemplate(shiftedFrame, template, threshold = 0.85f)
+        assertTrue("Shifted button within margin should match: $res", res.matched)
+        val expectedNormX = (btnL + 10 + btnW * 0.5f) / fw
+        val expectedNormY = (btnT + 12 + btnH * 0.5f) / fh
+        assertEquals(expectedNormX, res.centerNormX, 0.015f)
+        assertEquals(expectedNormY, res.centerNormY, 0.015f)
+    }
+
+    @Test
+    fun frameDiffDetectorDistinguishesStaticAndChangedFrames() {
+        val detector = FrameDiffDetector()
+        val frameA = solidImage(180, 320, argb(30, 40, 50))
+        val frameASame = solidImage(180, 320, argb(30, 40, 50))
+        val frameB = solidImage(180, 320, argb(200, 180, 50))
+
+        detector.computeDiffAndUpdate(frameA)
+        val staticDiff = detector.computeDiffAndUpdate(frameASame)
+        val changedDiff = detector.computeDiffAndUpdate(frameB)
+
+        assertEquals(0f, staticDiff, 0.0001f)
+        assertTrue("Changed frame diff should be significant, got $changedDiff", changedDiff > 0.3f)
+    }
+
+    @Test
+    fun dHashRecognizesIdenticalAndSlightlyShiftedQuestBannersButDistinguishesDifferentOnes() {
+        val w = 360
+        val h = 640
+        val rowRect = NormalizedRect(0.08f, 0.28f, 0.92f, 0.40f)
+
+        val frameA = solidImage(w, h, argb(20, 20, 30))
+        val frameAShifted = solidImage(w, h, argb(20, 20, 30))
+        val frameB = solidImage(w, h, argb(20, 20, 30))
+
+        // Quest A: horizontal brightness gradient + left icon block
+        for (y in 180 until 256) {
+            for (x in 28 until 332) {
+                val v = ((x - 28) * 200 / 304).coerceIn(0, 255)
+                frameA.pixels[y * w + x] = argb(v, v / 2, 40)
+                if (x + 2 < 332) {
+                    frameAShifted.pixels[y * w + (x + 2)] = argb(v, v / 2, 40)
+                }
+            }
+        }
+        // Quest B: opposite gradient + bright right block
+        for (y in 180 until 256) {
+            for (x in 28 until 332) {
+                val v = (255 - (x - 28) * 220 / 304).coerceIn(0, 255)
+                frameB.pixels[y * w + x] = argb(30, v, v)
+            }
+        }
+
+        val hashA = PerceptualHash.computeDHash(frameA, rowRect)
+        val hashAShifted = PerceptualHash.computeDHash(frameAShifted, rowRect)
+        val hashB = PerceptualHash.computeDHash(frameB, rowRect)
+
+        assertTrue(
+            "Slightly shifted banner should match dHash (dist=${PerceptualHash.hammingDistance(hashA, hashAShifted)})",
+            PerceptualHash.isSimilar(hashA, hashAShifted, maxDistance = 8)
+        )
+        assertFalse(
+            "Different quest banner should NOT match dHash (dist=${PerceptualHash.hammingDistance(hashA, hashB)})",
+            PerceptualHash.isSimilar(hashA, hashB, maxDistance = 8)
+        )
+    }
+}

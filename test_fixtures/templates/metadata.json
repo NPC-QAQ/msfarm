@@ -1,0 +1,119 @@
+{
+  "LIBRARY_HEADER": {
+    "left": 0.162963,
+    "top": 0.125,
+    "right": 0.388889,
+    "bottom": 0.16875,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "SOLO_PLAY_BTN": {
+    "left": 0.107407,
+    "top": 0.4375,
+    "right": 0.437037,
+    "bottom": 0.627083,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "HELPER_SCREEN_HEADER": {
+    "left": 0.162963,
+    "top": 0.125,
+    "right": 0.414815,
+    "bottom": 0.16875,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "START_QUEST_BTN": {
+    "left": 0.385185,
+    "top": 0.786458,
+    "right": 0.614815,
+    "bottom": 0.838542,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "TURN_INDICATOR": {
+    "left": 0.022222,
+    "top": 0.744792,
+    "right": 0.148148,
+    "bottom": 0.773958,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "RESULT_OK_BTN": {
+    "left": 0.348148,
+    "top": 0.934375,
+    "right": 0.651852,
+    "bottom": 0.986458,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "MODAL_OK_BTN": {
+    "left": 0.37963,
+    "top": 0.608333,
+    "right": 0.62037,
+    "bottom": 0.653125,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "BATTLE_MENU_BTN": {
+    "left": 0.9,
+    "top": 0.891667,
+    "right": 0.985185,
+    "bottom": 0.939583,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "DIFFICULTY_DETAIL_BTN": {
+    "left": 0.787037,
+    "top": 0.442708,
+    "right": 0.898148,
+    "bottom": 0.505208,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "HOME_ADVENTURE_BTN": {
+    "left": 0.411111,
+    "top": 0.760417,
+    "right": 0.588889,
+    "bottom": 0.822917,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "ADVENTURE_LIBRARY_BTN": {
+    "left": 0.377778,
+    "top": 0.454167,
+    "right": 0.622222,
+    "bottom": 0.4875,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "CLEAR_SUMMARY_OK_LEFT": {
+    "left": 0.348148,
+    "top": 0.939583,
+    "right": 0.525926,
+    "bottom": 0.983333,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  },
+  "BATTLE_LABEL_ANCHOR": {
+    "left": 0.12037,
+    "top": 0.909375,
+    "right": 0.183333,
+    "bottom": 0.946875,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1797607620109
+  }
+}

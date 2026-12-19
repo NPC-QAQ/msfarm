@@ -1,0 +1,211 @@
+package com.msfarmer.library.vision
+
+import com.msfarmer.library.model.NormalizedPoint
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CombatVisionTest {
+
+    private fun argb(r: Int, g: Int, b: Int): Int =
+        (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+
+    @Test
+    fun slingshotPullDirectionIsExactOppositeOfActiveToAllyAndClampedSafely() {
+        val vision = CombatVision()
+
+        // Active unit at bottom-left (0.30, 0.65), Ally at top-right (0.60, 0.35) on square 1000x1000
+        // Launch direction is 45° (up-right). Pull MUST go down-left (dx < 0, dy > 0).
+        val aim = vision.computeAimVector(
+            activeUnit = NormalizedPoint(0.30f, 0.65f),
+            targetAlly = NormalizedPoint(0.60f, 0.35f),
+            screenWidth = 1000,
+            screenHeight = 1000
+        )
+        assertEquals(45.0, aim.launchAngleDeg, 1.0)
+
+        val drag = vision.buildSafeSlingshotForLaunchAngle(
+            launchAngleDeg = aim.launchAngleDeg,
+            startX = 0.50f,
+            startY = 0.58f,
+            pullDistance = 0.18f
+        )
+        assertTrue("Pull X must move left (opposite of right launch)", drag.end.x < drag.start.x)
+        assertTrue("Pull Y must move down (opposite of up launch)", drag.end.y > drag.start.y)
+        assertTrue("Start X must be in safe center band", drag.start.x in 0.30f..0.70f)
+        assertTrue("Start Y must be in safe middle band", drag.start.y in 0.48f..0.68f)
+        assertTrue("End Y must never enter bottom 20% portrait area", drag.end.y <= 0.80f)
+
+        // Straight up launch (90°) starting near bottom of safe band (0.68) still clamps end.y <= 0.80
+        val steepDrag = vision.buildSafeSlingshotForLaunchAngle(
+            launchAngleDeg = 90.0,
+            startX = 0.50f,
+            startY = 0.68f,
+            pullDistance = 0.22f
+        )
+        assertTrue("Clamped end Y must be <= 0.80f, got ${steepDrag.end.y}", steepDrag.end.y <= 0.80f)
+    }
+
+    @Test
+    fun detectsActivePortraitSlotFromGlowingBorder() {
+        val vision = CombatVision()
+        val w = 360
+        val h = 640
+        val frame = RgbImage(w, h, IntArray(w * h) { argb(20, 22, 28) })
+
+        // Highlight slot 2 (3P) border with bright gold glow
+        val slot2 = CoordinateMapper.toPixelRect(vision.portraitSlotRect(2), w, h)
+        for (y in slot2.top until slot2.bottom) {
+            for (x in slot2.left until slot2.right) {
+                val isBorder = (y - slot2.top) < 3 || (slot2.bottom - 1 - y) < 3 ||
+                    (x - slot2.left) < 3 || (slot2.right - 1 - x) < 3
+                if (isBorder) {
+                    frame.pixels[y * w + x] = argb(255, 220, 40)
+                }
+            }
+        }
+
+        assertEquals(2, vision.detectActivePortraitSlot(frame))
+    }
+
+    @Test
+    fun detectsGlowingActiveUnitAndVividAllyInPlayfield() {
+        val vision = CombatVision()
+        val w = 360
+        val h = 640
+        // Muted dark arena background
+        val frame = RgbImage(w, h, IntArray(w * h) { argb(35, 38, 42) })
+
+        // Draw glowing active unit around (0.30, 0.65) -> px (108, 416)
+        drawCircle(frame, 108, 416, 16, argb(255, 250, 120))
+        // Draw vivid red/orange ally circle around (0.72, 0.32) -> px (259, 205)
+        drawCircle(frame, 259, 205, 16, argb(215, 45, 30))
+
+        val aim = vision.computeAllyAim(frame)
+        assertNotNull("CombatVision should detect active unit and ally", aim)
+        // Target ally is to the right and above active unit -> launchAngle in (10°..80°)
+        assertTrue(
+            "Expected launch angle pointing up-right, got ${aim!!.launchAngleDeg}",
+            aim.launchAngleDeg in 10.0..80.0
+        )
+    }
+
+    @Test
+    fun guardWallBounceAngleTiltsNearHorizontalAndVerticalAnglesByAtLeast10Degrees() {
+        val vision = CombatVision()
+
+        // Near-horizontal right (2.3°) must tilt upward to >= 10° (12°)
+        val tiltedRight = vision.guardWallBounceAngle(2.3)
+        assertTrue("Expected 2.3° to tilt to 10°..20°, got $tiltedRight", tiltedRight in 10.0..20.0)
+
+        // Near-horizontal left (178.5° and 182.0°) must tilt >= 10° away from 180°
+        val tiltedLeftUp = vision.guardWallBounceAngle(178.5)
+        assertTrue("Expected 178.5° <= 170°, got $tiltedLeftUp", tiltedLeftUp <= 170.0)
+        val tiltedLeftDown = vision.guardWallBounceAngle(182.0)
+        assertTrue("Expected 182.0° >= 10° from 180°, got $tiltedLeftDown", kotlin.math.abs(tiltedLeftDown - 180.0) >= 10.0)
+
+        // Near-vertical (89°, 91°, 269°, 272°) must stay >= 10° from 90°/270°
+        assertTrue(kotlin.math.abs(vision.guardWallBounceAngle(89.0) - 90.0) >= 10.0)
+        assertTrue(kotlin.math.abs(vision.guardWallBounceAngle(91.0) - 90.0) >= 10.0)
+        assertTrue(kotlin.math.abs(vision.guardWallBounceAngle(269.0) - 270.0) >= 10.0)
+        assertTrue(kotlin.math.abs(vision.guardWallBounceAngle(272.0) - 270.0) >= 10.0)
+
+        // Safe slingshot pull must stay inside safe center playfield and end.y <= 0.80
+        val drag = vision.buildSafeSlingshotForLaunchAngle(2.3, screenWidth = 540, screenHeight = 960)
+        assertTrue("Guarded launch angle must be >= 10°, got ${drag.launchAngleDeg}", drag.launchAngleDeg >= 10.0)
+        assertTrue("Start X in 0.25..0.75", drag.start.x in 0.25f..0.75f)
+        assertTrue("Start Y in 0.45..0.68", drag.start.y in 0.45f..0.68f)
+        assertTrue("End X in 0.08..0.92", drag.end.x in 0.08f..0.92f)
+        assertTrue("End Y <= 0.80", drag.end.y <= 0.80f)
+    }
+
+    @Test
+    fun pixelSpaceSlingshotPreservesExactTargetAngleAcrossAllFourQuadrantsOn9x16And9x20() {
+        val vision = CombatVision()
+        val resolutions = listOf(540 to 960, 1080 to 2400)
+
+        // 4 quadrant target pairs well away from cardinal axes so wall-bounce clamp does not alter them
+        val active = NormalizedPoint(0.50f, 0.50f)
+        val targets = listOf(
+            NormalizedPoint(0.75f, 0.35f), // Q1: up-right
+            NormalizedPoint(0.25f, 0.35f), // Q2: up-left
+            NormalizedPoint(0.25f, 0.65f), // Q3: down-left
+            NormalizedPoint(0.75f, 0.65f)  // Q4: down-right
+        )
+
+        for ((w, h) in resolutions) {
+            for (target in targets) {
+                val expectedDxPx = (target.x - active.x).toDouble() * w
+                val expectedDyPx = (target.y - active.y).toDouble() * h
+                val expectedRad = kotlin.math.atan2(expectedDyPx, expectedDxPx)
+
+                val drag = vision.buildSafeSlingshotFromPoints(
+                    activeUnit = active,
+                    targetAlly = target,
+                    screenWidth = w,
+                    screenHeight = h
+                )
+
+                // Launch vector in pixel space is exact opposite of pull: (start_px - end_px)
+                val launchDxPx = (drag.start.x - drag.end.x).toDouble() * w
+                val launchDyPx = (drag.start.y - drag.end.y).toDouble() * h
+                val actualRad = kotlin.math.atan2(launchDyPx, launchDxPx)
+
+                var diffDeg = kotlin.math.abs((actualRad - expectedRad) * 180.0 / Math.PI)
+                if (diffDeg > 180.0) diffDeg = 360.0 - diffDeg
+                assertTrue(
+                    "Aspect-ratio skew on ${w}x${h} target=$target: angle error=${"%.3f".format(diffDeg)} deg (must be <= 1.0 deg)",
+                    diffDeg <= 1.0
+                )
+            }
+        }
+    }
+
+    @Test
+    fun activeSlotRespectsExpectedSlotOnStaticYellowPortraitAndDetectsTemporalBorderOscillation() {
+        val vision = CombatVision()
+        val w = 360
+        val h = 640
+        // Frame 1: bright yellow portrait on slot 3 (4P), dim on slot 0 (1P)
+        val frame1 = RgbImage(w, h, IntArray(w * h) { argb(30, 30, 36) })
+        val slot3 = CoordinateMapper.toPixelRect(vision.portraitSlotRect(3), w, h)
+        for (y in slot3.top until slot3.bottom) {
+            for (x in slot3.left until slot3.right) {
+                frame1.pixels[y * w + x] = argb(255, 220, 40)
+            }
+        }
+
+        // Single-frame with expectedSlotIndex=0 must return 0 (1P), NOT false-trigger 3 (4P)
+        assertEquals(0, vision.detectActivePortraitSlot(frame1, previousFrame = null, expectedSlotIndex = 0))
+
+        // Frame 2: static yellow on slot 3 unchanged, but slot 1 (2P) border oscillates brightly
+        val frame2 = RgbImage(w, h, frame1.pixels.copyOf())
+        val slot1 = CoordinateMapper.toPixelRect(vision.portraitSlotRect(1), w, h)
+        for (y in slot1.top until slot1.bottom) {
+            for (x in slot1.left until slot1.right) {
+                val isBorder = (y - slot1.top) < 3 || (slot1.bottom - 1 - y) < 3 ||
+                    (x - slot1.left) < 3 || (slot1.right - 1 - x) < 3
+                if (isBorder) {
+                    frame2.pixels[y * w + x] = argb(255, 255, 255)
+                }
+            }
+        }
+        assertEquals(1, vision.detectActivePortraitSlot(frame2, previousFrame = frame1, expectedSlotIndex = 0))
+    }
+
+    private fun drawCircle(img: RgbImage, cx: Int, cy: Int, r: Int, color: Int) {
+        val r2 = r * r
+        for (y in (cy - r)..(cy + r)) {
+            if (y !in 0 until img.height) continue
+            for (x in (cx - r)..(cx + r)) {
+                if (x !in 0 until img.width) continue
+                val dx = x - cx
+                val dy = y - cy
+                if (dx * dx + dy * dy <= r2) {
+                    img.pixels[y * img.width + x] = color
+                }
+            }
+        }
+    }
+}

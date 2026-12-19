@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">書庫自動農珠</string>
+    <string name="accessibility_service_label">怪物彈珠追憶書庫自動助手</string>
+    <string name="accessibility_service_description">僅用於在怪物彈珠追憶書庫中執行安全點擊與彈射拖曳手勢，絕不讀取密碼或帳密資料。</string>
+</resources>

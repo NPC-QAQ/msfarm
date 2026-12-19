@@ -1,0 +1,228 @@
+package com.msfarmer.library.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.msfarmer.library.model.CalibratedTemplateMetadata
+import com.msfarmer.library.model.NormalizedRect
+import com.msfarmer.library.model.TemplateId
+import com.msfarmer.library.vision.RgbImage
+import com.msfarmer.library.vision.VisionTemplate
+import com.msfarmer.library.vision.toRgbImage
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+
+class TemplateRepository(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val templatesDir = File(context.filesDir, "templates").apply { mkdirs() }
+    private val metadataFile = File(templatesDir, "metadata.json")
+
+    private val _metadata = MutableStateFlow<Map<TemplateId, CalibratedTemplateMetadata>>(emptyMap())
+    val metadataFlow: StateFlow<Map<TemplateId, CalibratedTemplateMetadata>> = _metadata.asStateFlow()
+
+    private val imageCache = mutableMapOf<TemplateId, RgbImage>()
+
+    init {
+        reloadAll()
+    }
+
+    fun templatePngFile(id: TemplateId): File = File(templatesDir, "${id.name}.png")
+
+    @Synchronized
+    fun reloadAll() {
+        val loaded = mutableMapOf<TemplateId, CalibratedTemplateMetadata>()
+        imageCache.clear()
+        if (metadataFile.exists()) {
+            runCatching {
+                val root = JSONObject(metadataFile.readText())
+                for (id in TemplateId.entries) {
+                    val obj = (root.optJSONObject(id.name)
+                        ?: if (id == TemplateId.IN_BATTLE_ANCHOR) root.optJSONObject("IN_BATTLE_ANCHOR") else null)
+                        ?: continue
+                    val png = templatePngFile(id)
+                    if (!png.exists()) continue
+                    val roi = NormalizedRect(
+                        left = obj.optDouble("left", 0.0).toFloat(),
+                        top = obj.optDouble("top", 0.0).toFloat(),
+                        right = obj.optDouble("right", 0.0).toFloat(),
+                        bottom = obj.optDouble("bottom", 0.0).toFloat()
+                    )
+                    if (!roi.isValid()) continue
+                    loaded[id] = CalibratedTemplateMetadata(
+                        id = id,
+                        roi = roi,
+                        sourceWidth = obj.optInt("sourceWidth", 1080).coerceAtLeast(1),
+                        sourceHeight = obj.optInt("sourceHeight", 1920).coerceAtLeast(1),
+                        updatedAtMs = obj.optLong("updatedAtMs", png.lastModified())
+                    )
+                }
+            }
+        }
+        var seeded = false
+        for ((id, roi) in BUNDLED_DEFAULT_TEMPLATES) {
+            if (id !in loaded) {
+                if (seedBundledTemplate(loaded, id, roi)) {
+                    seeded = true
+                }
+            }
+        }
+        if (seeded) {
+            persistMetadata(loaded)
+        }
+        _metadata.value = loaded
+    }
+
+    private fun seedBundledTemplate(
+        loaded: MutableMap<TemplateId, CalibratedTemplateMetadata>,
+        id: TemplateId,
+        roi: NormalizedRect
+    ): Boolean = runCatching {
+        val pngBytes = appContext.assets.open("default_templates/${id.name}.png").use { it.readBytes() }
+        if (pngBytes.isEmpty()) return false
+        templatePngFile(id).writeBytes(pngBytes)
+        loaded[id] = CalibratedTemplateMetadata(
+            id = id,
+            roi = roi,
+            sourceWidth = 540,
+            sourceHeight = 960,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        true
+    }.getOrDefault(false)
+
+    companion object {
+        private val BUNDLED_DEFAULT_TEMPLATES: List<Pair<TemplateId, NormalizedRect>> = listOf(
+            TemplateId.MODAL_OK_BTN to NormalizedRect(0.3796f, 0.6083f, 0.6204f, 0.6531f),
+            TemplateId.HOME_ADVENTURE_BTN to NormalizedRect(0.4111f, 0.7604f, 0.5889f, 0.8229f),
+            TemplateId.ADVENTURE_LIBRARY_BTN to NormalizedRect(0.3778f, 0.4542f, 0.6222f, 0.4875f),
+            TemplateId.CLEAR_SUMMARY_OK_LEFT to NormalizedRect(0.3481f, 0.9396f, 0.5259f, 0.9833f),
+            TemplateId.BATTLE_LABEL_ANCHOR to NormalizedRect(0.1204f, 0.9094f, 0.1833f, 0.9469f)
+        )
+    }
+
+    @Synchronized
+    fun saveTemplate(
+        id: TemplateId,
+        croppedBitmap: Bitmap,
+        roi: NormalizedRect,
+        sourceWidth: Int,
+        sourceHeight: Int
+    ): CalibratedTemplateMetadata {
+        val png = templatePngFile(id)
+        FileOutputStream(png).use { out ->
+            croppedBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        val meta = CalibratedTemplateMetadata(
+            id = id,
+            roi = roi,
+            sourceWidth = sourceWidth.coerceAtLeast(1),
+            sourceHeight = sourceHeight.coerceAtLeast(1),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        imageCache[id] = croppedBitmap.toRgbImage()
+        val updated = _metadata.value.toMutableMap().apply { put(id, meta) }
+        _metadata.value = updated
+        persistMetadata(updated)
+        return meta
+    }
+
+    @Synchronized
+    fun deleteTemplate(id: TemplateId) {
+        templatePngFile(id).delete()
+        imageCache.remove(id)
+        val updated = _metadata.value.toMutableMap().apply { remove(id) }
+        _metadata.value = updated
+        persistMetadata(updated)
+    }
+
+    fun loadThumbnail(id: TemplateId): Bitmap? {
+        val png = templatePngFile(id)
+        if (!png.exists()) return null
+        return runCatching { BitmapFactory.decodeFile(png.absolutePath) }.getOrNull()
+    }
+
+    @Synchronized
+    fun getVisionTemplate(id: TemplateId): VisionTemplate? {
+        val meta = _metadata.value[id] ?: return null
+        val cached = imageCache[id]
+        val img = cached ?: run {
+            val bmp = loadThumbnail(id) ?: return null
+            val converted = bmp.toRgbImage()
+            bmp.recycle()
+            imageCache[id] = converted
+            converted
+        }
+        return VisionTemplate(
+            id = id,
+            image = img,
+            roi = meta.roi,
+            sourceWidth = meta.sourceWidth,
+            sourceHeight = meta.sourceHeight
+        )
+    }
+
+    fun getAllVisionTemplates(): Map<TemplateId, VisionTemplate> {
+        val result = mutableMapOf<TemplateId, VisionTemplate>()
+        for (id in _metadata.value.keys) {
+            getVisionTemplate(id)?.let { result[id] = it }
+        }
+        return result
+    }
+
+    fun missingRequiredTemplates(): List<TemplateId> =
+        TemplateId.entries.filter { it.isRequiredCore && !_metadata.value.containsKey(it) }
+
+    @Synchronized
+    fun exportTemplatePngBytes(): Map<TemplateId, ByteArray> {
+        val out = mutableMapOf<TemplateId, ByteArray>()
+        for (id in _metadata.value.keys) {
+            val f = templatePngFile(id)
+            if (f.exists()) {
+                out[id] = f.readBytes()
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun replaceAllFromProfile(
+        metadata: Map<TemplateId, CalibratedTemplateMetadata>,
+        pngBytes: Map<TemplateId, ByteArray>
+    ) {
+        for (id in TemplateId.entries) {
+            val bytes = pngBytes[id]
+            val meta = metadata[id]
+            val f = templatePngFile(id)
+            if (bytes != null && meta != null) {
+                f.writeBytes(bytes)
+            } else {
+                f.delete()
+            }
+        }
+        imageCache.clear()
+        val validMeta = metadata.filterKeys { pngBytes.containsKey(it) }
+        _metadata.value = validMeta
+        persistMetadata(validMeta)
+    }
+
+    private fun persistMetadata(map: Map<TemplateId, CalibratedTemplateMetadata>) {
+        val root = JSONObject()
+        for ((id, meta) in map) {
+            val obj = JSONObject()
+            obj.put("left", meta.roi.left.toDouble())
+            obj.put("top", meta.roi.top.toDouble())
+            obj.put("right", meta.roi.right.toDouble())
+            obj.put("bottom", meta.roi.bottom.toDouble())
+            obj.put("sourceWidth", meta.sourceWidth)
+            obj.put("sourceHeight", meta.sourceHeight)
+            obj.put("updatedAtMs", meta.updatedAtMs)
+            root.put(id.name, obj)
+        }
+        metadataFile.writeText(root.toString(2))
+    }
+}

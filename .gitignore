@@ -1,0 +1,24 @@
+# Gradle / Android build artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+*.apk
+.idea/
+captures/
+.cxx/
+
+# Python cache
+tools/__pycache__/
+*.pyc
+
+# Transient live debug captures (keep auto_calibrated_profile.zip & replay overlays optional)
+debug_out/live_latest.png
+debug_out/live_shots/
+debug_out/monitor_stall_*.png
+debug_out/after_home_adventure.png
+debug_out/live_clear_*.png
+test_fixtures/raw/
+test_fixtures/.stop

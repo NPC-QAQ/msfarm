@@ -1,0 +1,107 @@
+{
+  "profileName": "Emulator_540x960_AutoCalibrated",
+  "settings": {
+    "libraryViewMode": "GRID_5COL"
+  },
+  "tapPoints": {
+    "QUEST_ROW_1": { "x": 0.13, "y": 0.52 },
+    "QUEST_ROW_2": { "x": 0.315, "y": 0.52 },
+    "QUEST_ROW_3": { "x": 0.50, "y": 0.52 },
+    "DIFFICULTY_TOP_SLOT": { "x": 0.42, "y": 0.47 },
+    "DIFFICULTY_BOTTOM_SLOT": { "x": 0.42, "y": 0.68 },
+    "HELPER_FIRST_SLOT": { "x": 0.40, "y": 0.51 }
+  },
+  "templates": {
+    "LIBRARY_HEADER": {
+      "source_image": "01_library_list.png",
+      "x": 88,
+      "y": 120,
+      "w": 122,
+      "h": 42
+    },
+    "SOLO_PLAY_BTN": {
+      "source_image": "04_mode_select.png",
+      "x": 58,
+      "y": 420,
+      "w": 178,
+      "h": 182
+    },
+    "HELPER_SCREEN_HEADER": {
+      "source_image": "05_helper_select.png",
+      "x": 88,
+      "y": 120,
+      "w": 136,
+      "h": 42
+    },
+    "START_QUEST_BTN": {
+      "source_image": "06_confirm_deck.png",
+      "x": 208,
+      "y": 755,
+      "w": 124,
+      "h": 50
+    },
+    "TURN_INDICATOR": {
+      "source_image": "07_in_combat.png",
+      "x": 12,
+      "y": 715,
+      "w": 68,
+      "h": 28
+    },
+    "RESULT_OK_BTN": {
+      "source_image": "08_clear_result.png",
+      "x": 188,
+      "y": 897,
+      "w": 164,
+      "h": 50
+    },
+    "MODAL_OK_BTN": {
+      "source_image": "08_clear_victory_tip_modal.png",
+      "x": 205,
+      "y": 584,
+      "w": 130,
+      "h": 43
+    },
+    "BATTLE_MENU_BTN": {
+      "source_image": "07_in_combat.png",
+      "x": 486,
+      "y": 856,
+      "w": 46,
+      "h": 46
+    },
+    "DIFFICULTY_DETAIL_BTN": {
+      "source_image": "03_difficulty_drawer.png",
+      "x": 425,
+      "y": 425,
+      "w": 60,
+      "h": 60
+    },
+    "HOME_ADVENTURE_BTN": {
+      "source_image": "10_home_screen.png",
+      "x": 222,
+      "y": 730,
+      "w": 96,
+      "h": 60
+    },
+    "ADVENTURE_LIBRARY_BTN": {
+      "source_image": "11_adventure_hub.png",
+      "x": 204,
+      "y": 436,
+      "w": 132,
+      "h": 32
+    },
+    "CLEAR_SUMMARY_OK_LEFT": {
+      "source_image": "08_clear_result.png",
+      "x": 188,
+      "y": 902,
+      "w": 96,
+      "h": 42
+    },
+    "BATTLE_LABEL_ANCHOR": {
+      "source_image": "07_in_combat.png",
+      "x": 65,
+      "y": 873,
+      "w": 34,
+      "h": 36
+    }
+  }
+}

@@ -1,0 +1,444 @@
+package com.msfarmer.library.engine
+
+import com.msfarmer.library.accessibility.GestureDispatcher
+import com.msfarmer.library.data.LogRepository
+import com.msfarmer.library.model.AppSettings
+import com.msfarmer.library.model.DifficultyRoutingMode
+import com.msfarmer.library.model.FarmState
+import com.msfarmer.library.model.HelperSelectionMode
+import com.msfarmer.library.model.MatchResult
+import com.msfarmer.library.model.NormalizedPoint
+import com.msfarmer.library.model.StaminaMode
+import com.msfarmer.library.model.TapPointId
+import com.msfarmer.library.model.TemplateId
+import com.msfarmer.library.vision.RgbImage
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class AutomationEngineTest {
+
+    private class FakeDispatcher : GestureDispatcher {
+        val taps = mutableListOf<NormalizedPoint>()
+        val swipes = mutableListOf<Pair<NormalizedPoint, NormalizedPoint>>()
+        val slingshots = mutableListOf<Pair<NormalizedPoint, NormalizedPoint>>()
+
+        override fun isReady(): Boolean = true
+        override suspend fun tap(point: NormalizedPoint, durationMs: Long): Boolean {
+            taps.add(point)
+            return true
+        }
+        override suspend fun swipe(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean {
+            swipes.add(start to end)
+            return true
+        }
+        override suspend fun slingshotDrag(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean {
+            slingshots.add(start to end)
+            return true
+        }
+    }
+
+    private fun dummyFrame(): RgbImage = RgbImage(32, 32, IntArray(1024) { 0xFF202020.toInt() })
+
+    private fun matched(
+        id: TemplateId,
+        x: Float = 0.5f,
+        y: Float = 0.5f,
+        score: Float = 0.94f
+    ): Pair<TemplateId, MatchResult> = id to MatchResult(
+        templateId = id,
+        matched = true,
+        score = score,
+        centerNormX = x,
+        centerNormY = y
+    )
+
+    private fun setState(engine: AutomationEngine, state: FarmState) {
+        val f = AutomationEngine::class.java.getDeclaredField("currentState").apply { isAccessible = true }
+        f.set(engine, state)
+    }
+
+    private fun buildHarness(
+        settings: AppSettings = AppSettings(),
+        alerts: MutableList<Pair<String, String>> = mutableListOf(),
+        stepMs: Long = 2_000L
+    ): Triple<AutomationEngine, FakeDispatcher, () -> MutableMap<TemplateId, MatchResult>> {
+        val dispatcher = FakeDispatcher()
+        val activeMatches = mutableMapOf<TemplateId, MatchResult>()
+        var nowMs = 10_000L
+
+        val engine = AutomationEngine(
+            frameProvider = { dummyFrame() },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { settings },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> activeMatches.toMap() },
+            logRepository = LogRepository(),
+            onAlert = { t, m -> alerts.add(t to m) },
+            clockMs = {
+                nowMs += stepMs
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+        return Triple(engine, dispatcher) { activeMatches }
+    }
+
+    @Test
+    fun autoSmartDifficultyPicksHighestWhenUnclearedAndLowestWhenClearedStampPresent() = runTest {
+        // Case 1: Uncleared (no CLEARED_STAMP) -> highest difficulty (top slot)
+        val (engine1, dispatcher1, matches1) = buildHarness(
+            settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.AUTO_SMART)
+        )
+        setState(engine1, FarmState.SELECT_DIFFICULTY)
+        matches1().clear()
+        engine1.runSingleTick()
+        assertEquals(TapPointId.DIFFICULTY_TOP_SLOT.defaultPoint, dispatcher1.taps.last())
+
+        // Case 2: Already cleared (CLEARED_STAMP matched) -> lowest difficulty (bottom slot)
+        val (engine2, dispatcher2, matches2) = buildHarness(
+            settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.AUTO_SMART)
+        )
+        setState(engine2, FarmState.SELECT_DIFFICULTY)
+        matches2().clear()
+        matches2() += matched(TemplateId.CLEARED_STAMP, 0.25f, 0.35f)
+        engine2.runSingleTick()
+        assertEquals(TapPointId.DIFFICULTY_BOTTOM_SLOT.defaultPoint, dispatcher2.taps.last())
+    }
+
+    @Test
+    fun turnLimitTriggersAutoRetireSequenceAndBlacklistsQuest() = runTest {
+        val (engine, dispatcher, matchesRef) = buildHarness(
+            settings = AppSettings(maxTurnsPerQuest = 6, maxSecondsPerQuest = 300)
+        )
+        // Enter from LIBRARY_LIST so currentQuestHash is recorded
+        setState(engine, FarmState.LIBRARY_LIST)
+        matchesRef() += matched(TemplateId.LIBRARY_HEADER, 0.5f, 0.1f)
+        engine.runSingleTick()
+
+        // Jump into combat at turn limit (turnCount = 6)
+        setState(engine, FarmState.IN_COMBAT)
+        val turnField = AutomationEngine::class.java.getDeclaredField("currentTurnCount").apply { isAccessible = true }
+        turnField.setInt(engine, 6)
+        val questStartField = AutomationEngine::class.java.getDeclaredField("questStartedAtMs").apply { isAccessible = true }
+        questStartField.setLong(engine, 10_000L)
+
+        // Step 1: taps BATTLE_MENU_BTN
+        matchesRef().clear()
+        matchesRef() += matched(TemplateId.BATTLE_MENU_BTN, 0.90f, 0.08f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.90f, 0.08f), dispatcher.taps.last())
+        assertEquals(1, engine.snapshot.value.blacklistedCount)
+        assertEquals(1, engine.snapshot.value.skippedQuests)
+
+        // Step 2: taps RETIRE_QUEST_BTN
+        matchesRef().clear()
+        matchesRef() += matched(TemplateId.RETIRE_QUEST_BTN, 0.50f, 0.62f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.50f, 0.62f), dispatcher.taps.last())
+
+        // Step 3: taps CONFIRM_YES_BTN
+        matchesRef().clear()
+        matchesRef() += matched(TemplateId.CONFIRM_YES_BTN, 0.70f, 0.65f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.70f, 0.65f), dispatcher.taps.last())
+        assertEquals(FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
+    }
+
+    @Test
+    fun defeatContinuePopupStrictlyTapsGiveUpAndBlacklistsNeverOrbs() = runTest {
+        val (engine, dispatcher, matchesRef) = buildHarness()
+        setState(engine, FarmState.IN_COMBAT)
+
+        matchesRef().clear()
+        matchesRef() += matched(TemplateId.CONTINUE_POPUP, 0.50f, 0.30f)
+        matchesRef() += matched(TemplateId.GIVE_UP_BTN, 0.30f, 0.70f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.30f, 0.70f), dispatcher.taps.last())
+        assertEquals(1, engine.snapshot.value.skippedQuests)
+
+        matchesRef().clear()
+        matchesRef() += matched(TemplateId.CONFIRM_YES_BTN, 0.70f, 0.65f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.70f, 0.65f), dispatcher.taps.last())
+        assertEquals(FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
+    }
+
+    @Test
+    fun boxFullAndInsufficientPointsTriggerImmediateGuardrailAlerts() = runTest {
+        // Box Full -> pause + alert, zero taps
+        val boxAlerts = mutableListOf<Pair<String, String>>()
+        val (boxEngine, boxDispatcher, boxMatches) = buildHarness(alerts = boxAlerts)
+        setState(boxEngine, FarmState.PRE_ENTRY_GUARDRAILS)
+        boxMatches() += matched(TemplateId.BOX_FULL_POPUP)
+        boxEngine.runSingleTick()
+        assertTrue(boxEngine.snapshot.value.isPaused)
+        assertTrue(boxDispatcher.taps.isEmpty())
+        assertTrue(boxAlerts.any { it.second.contains("怪物箱已滿") })
+
+        // Insufficient Points -> stop + alert
+        val ptAlerts = mutableListOf<Pair<String, String>>()
+        val (ptEngine, _, ptMatches) = buildHarness(alerts = ptAlerts)
+        setState(ptEngine, FarmState.SELECT_DIFFICULTY)
+        ptMatches() += matched(TemplateId.INSUFFICIENT_POINTS_POPUP)
+        ptEngine.runSingleTick()
+        assertEquals(FarmState.STOPPED, ptEngine.snapshot.value.state)
+        assertFalse(ptEngine.snapshot.value.isRunning)
+        assertTrue(ptAlerts.any { it.second.contains("書庫點數已耗盡") })
+    }
+
+    @Test
+    fun staminaGuardrailNeverSpendsOrbsAndEnforcesHighConfidenceForStaminaMin() = runTest {
+        // Low confidence (< 0.88) even in Bell Sprint Mode -> MUST STOP cleanly, zero taps!
+        val alerts = mutableListOf<Pair<String, String>>()
+        val (engine, dispatcher, matches) = buildHarness(
+            settings = AppSettings(staminaMode = StaminaMode.USE_STAMINA_MIN),
+            alerts = alerts
+        )
+        engine.setBellSprint(true)
+        setState(engine, FarmState.PRE_ENTRY_GUARDRAILS)
+        matches() += matched(TemplateId.LOW_STAMINA_POPUP)
+        matches() += matched(TemplateId.USE_STAMINA_MIN_BTN, 0.50f, 0.60f, score = 0.86f)
+        engine.runSingleTick()
+        assertEquals(FarmState.STOPPED, engine.snapshot.value.state)
+        assertTrue("Must never tap when confidence < 0.88", dispatcher.taps.isEmpty())
+
+        // High confidence (>= 0.88) -> taps 體力罐 then CONFIRM_YES_BTN
+        val (engine2, dispatcher2, matches2) = buildHarness(
+            settings = AppSettings(staminaMode = StaminaMode.USE_STAMINA_MIN)
+        )
+        setState(engine2, FarmState.PRE_ENTRY_GUARDRAILS)
+        matches2() += matched(TemplateId.LOW_STAMINA_POPUP)
+        matches2() += matched(TemplateId.USE_STAMINA_MIN_BTN, 0.45f, 0.58f, score = 0.93f)
+        engine2.runSingleTick()
+        assertEquals(NormalizedPoint(0.45f, 0.58f), dispatcher2.taps.last())
+
+        matches2().clear()
+        matches2() += matched(TemplateId.CONFIRM_YES_BTN, 0.72f, 0.64f, score = 0.94f)
+        engine2.runSingleTick()
+        assertEquals(NormalizedPoint(0.72f, 0.64f), dispatcher2.taps.last())
+    }
+
+    @Test
+    fun adaptivePollingAndSelfHelperFlowWorkAsDesigned() = runTest {
+        val (engine, dispatcher, matches) = buildHarness(
+            settings = AppSettings(helperSelectionMode = HelperSelectionMode.SELF_HELPER_FIRST)
+        )
+        setState(engine, FarmState.LIBRARY_LIST)
+        assertEquals(200L, engine.currentPollIntervalMs())
+
+        engine.setBellSprint(true)
+        assertEquals(180L, engine.currentPollIntervalMs())
+
+        setState(engine, FarmState.IN_COMBAT)
+        assertEquals(250L, engine.currentPollIntervalMs())
+
+        // Self-helper card is already shown directly at top; taps HELPER_FIRST_SLOT (0.40, 0.51) directly
+        setState(engine, FarmState.SELECT_HELPER)
+        matches() += matched(TemplateId.HELPER_SCREEN_HEADER, 0.5f, 0.1f)
+        matches() += matched(TemplateId.SELF_HELPER_TAB, 0.75f, 0.20f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.40f, 0.51f), dispatcher.taps.last())
+        assertEquals(FarmState.CONFIRM_DECK, engine.snapshot.value.state)
+    }
+
+    @Test
+    fun difficultyDrawerPrioritizedBeforeLibraryListAndGrid5ColAdvancesColumns() = runTest {
+        // 1. Both LIBRARY_HEADER and DIFFICULTY_DETAIL_BTN matched -> MUST predict SELECT_DIFFICULTY
+        val drawerMatches = mapOf(
+            matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f, 0.99f),
+            matched(TemplateId.DIFFICULTY_DETAIL_BTN, 0.84f, 0.47f, 0.96f)
+        )
+        assertEquals(FarmState.SELECT_DIFFICULTY, AutomationEngine.inferScreenState(drawerMatches))
+
+        val (engine, dispatcher, matchesRef) = buildHarness()
+        setState(engine, FarmState.LIBRARY_LIST)
+        matchesRef().putAll(drawerMatches)
+        engine.runSingleTick()
+        // Transitioned to SELECT_DIFFICULTY -> tapped difficulty slot -> moved to SELECT_MODE
+        assertEquals(TapPointId.DIFFICULTY_TOP_SLOT.defaultPoint, dispatcher.taps.last())
+        assertEquals(FarmState.SELECT_MODE, engine.snapshot.value.state)
+
+        // 2. GRID_5COL mode taps col 0 (0.13, 0.52) on LIBRARY_LIST
+        val (gridEngine, gridDispatcher, gridMatches) = buildHarness()
+        setState(gridEngine, FarmState.LIBRARY_LIST)
+        gridMatches() += matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f, 0.99f)
+        gridEngine.runSingleTick()
+        assertEquals(NormalizedPoint(0.13f, 0.52f), gridDispatcher.taps.last())
+        assertEquals(FarmState.SELECT_DIFFICULTY, gridEngine.snapshot.value.state)
+    }
+
+    private fun solidPlayfieldFrame(r: Int, g: Int, b: Int): RgbImage {
+        val color = (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+        return RgbImage(180, 320, IntArray(180 * 320) { color })
+    }
+
+    @Test
+    fun playfieldMotionSettlementBlocksShotsWhileMovingAndFiresAfterTwoStillFrames() = runTest {
+        val dispatcher = FakeDispatcher()
+        val logRepo = LogRepository()
+        val frames = ArrayDeque<RgbImage>().apply {
+            // Tick 1: initial frame (still=0)
+            addLast(solidPlayfieldFrame(40, 40, 40))
+            // Tick 2: big motion delta=80 -> still resets to 0
+            addLast(solidPlayfieldFrame(120, 120, 120))
+            // Tick 3: still #1 (delta=0) -> still=1 (not enough yet)
+            addLast(solidPlayfieldFrame(120, 120, 120))
+            // Tick 4: still #2 (delta=0) -> still=2 -> FIRES!
+            addLast(solidPlayfieldFrame(120, 120, 120))
+            // Post-shot verification sample 1 & 2: motion spike (delta=60 >= 12.0) -> shot confirmed!
+            addLast(solidPlayfieldFrame(180, 180, 180))
+            addLast(solidPlayfieldFrame(200, 200, 200))
+        }
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { if (frames.isNotEmpty()) frames.removeFirst() else solidPlayfieldFrame(200, 200, 200) },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> mapOf(matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)) },
+            logRepository = logRepo,
+            clockMs = {
+                nowMs += 300L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(7)
+        )
+        setState(engine, FarmState.IN_COMBAT)
+
+        // Tick 1 (baseline) -> no shot
+        engine.runSingleTick()
+        assertEquals(0, dispatcher.slingshots.size)
+        assertEquals(0, engine.currentConsecutiveStillFrames())
+
+        // Tick 2 (moving) -> no shot
+        engine.runSingleTick()
+        assertEquals(0, dispatcher.slingshots.size)
+        assertEquals(0, engine.currentConsecutiveStillFrames())
+
+        // Tick 3 (1 still frame) -> no shot
+        engine.runSingleTick()
+        assertEquals(0, dispatcher.slingshots.size)
+        assertEquals(1, engine.currentConsecutiveStillFrames())
+
+        // Tick 4 (2nd consecutive still frame) -> fires AND verifies launch spike!
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.slingshots.size)
+        assertEquals(1, engine.snapshot.value.currentTurnCount)
+        assertEquals(2, engine.currentExpectedSlot())
+    }
+
+    @Test
+    fun postShotVerificationDoesNotAdvanceTurnOrSlotWhenPlayfieldStaysFlat() = runTest {
+        val dispatcher = FakeDispatcher()
+        val logRepo = LogRepository()
+        val staticFrame = solidPlayfieldFrame(80, 80, 80)
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { staticFrame }, // Always flat -> post-shot delta = 0.0 (< 12.0)
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> mapOf(matched(TemplateId.BATTLE_MENU_BTN, 0.94f, 0.91f)) },
+            logRepository = logRepo,
+            clockMs = {
+                nowMs += 300L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(7)
+        )
+        setState(engine, FarmState.IN_COMBAT)
+
+        // Tick 1 (baseline), Tick 2 (still #1), Tick 3 (still #2 -> fires, but post-shot stays flat!)
+        engine.runSingleTick()
+        engine.runSingleTick()
+        engine.runSingleTick()
+
+        assertEquals(1, dispatcher.slingshots.size)
+        assertEquals("Turn count must NOT increment on flat post-shot", 0, engine.snapshot.value.currentTurnCount)
+        assertEquals("Expected slot must NOT advance on flat post-shot", 1, engine.currentExpectedSlot())
+        assertTrue(
+            "Should log retry warning when shot triggers no motion",
+            logRepo.logs.value.any { it.message.contains("Shot did not trigger motion") }
+        )
+    }
+
+    @Test
+    fun instantCombatToPostQuestHandoffTriggersAfterFourMissingAnchorFramesAndRecoversOnBossCutIn() = runTest {
+        // Case 1: turnCount >= 1 and battle anchors missing for 4 consecutive frames -> POST_QUEST_RESULTS
+        val (engine, _, matches) = buildHarness(stepMs = 200L)
+        setState(engine, FarmState.IN_COMBAT)
+        val turnField = AutomationEngine::class.java.getDeclaredField("currentTurnCount").apply { isAccessible = true }
+        turnField.setInt(engine, 1)
+
+        matches().clear() // Neither IN_BATTLE_ANCHOR nor BATTLE_MENU_BTN present
+        repeat(3) {
+            engine.runSingleTick()
+            assertEquals("Should stay in IN_COMBAT before 4 missing frames", FarmState.IN_COMBAT, engine.snapshot.value.state)
+        }
+
+        engine.runSingleTick()
+        assertEquals("Should hand off to POST_QUEST_RESULTS after 4 missing frames", FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
+        assertEquals(130L, engine.currentPollIntervalMs())
+
+        // Boss cut-in recovery: if IN_BATTLE_ANCHOR reappears in POST_QUEST_RESULTS, bounce right back to IN_COMBAT
+        matches() += matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)
+        engine.runSingleTick()
+        assertEquals("Should return to IN_COMBAT when HP bar reappears after Boss cut-in", FarmState.IN_COMBAT, engine.snapshot.value.state)
+
+        // Case 2: CONTINUE_POPUP present -> must NEVER hand off to POST_QUEST_RESULTS
+        val (engine2, _, matches2) = buildHarness(stepMs = 200L)
+        setState(engine2, FarmState.IN_COMBAT)
+        turnField.setInt(engine2, 2)
+        matches2().clear()
+        matches2() += matched(TemplateId.CONTINUE_POPUP, 0.50f, 0.30f)
+        repeat(5) { engine2.runSingleTick() }
+        assertEquals("CONTINUE_POPUP must block instant POST_QUEST_RESULTS handoff", FarmState.IN_COMBAT, engine2.snapshot.value.state)
+    }
+
+    @Test
+    fun postQuestSafeZoneFastForwardStaysAboveY018AndYieldsImmediatelyToButtonsAndLibrary() = runTest {
+        val (engine, dispatcher, matches) = buildHarness(stepMs = 300L)
+        setState(engine, FarmState.POST_QUEST_RESULTS)
+        val enteredField = AutomationEngine::class.java.getDeclaredField("currentRunEnteredCombat").apply { isAccessible = true }
+        enteredField.setBoolean(engine, true)
+
+        // 1. No templates matched -> immediate safe-zone fast-forward taps (y <= 0.18)
+        matches().clear()
+        engine.runSingleTick()
+        engine.runSingleTick()
+        assertEquals(2, dispatcher.taps.size)
+        for (pt in dispatcher.taps) {
+            assertTrue("Safe-zone tap X must be in 0.46..0.54, got ${pt.x}", pt.x in 0.46f..0.54f)
+            assertTrue("Safe-zone tap Y must be <= 0.18, got ${pt.y}", pt.y <= 0.18f)
+        }
+
+        // 2. Yields immediately to FRIEND_REQUEST_CANCEL_BTN
+        matches().clear()
+        matches() += matched(TemplateId.FRIEND_REQUEST_CANCEL_BTN, 0.30f, 0.72f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.30f, 0.72f), dispatcher.taps.last())
+
+        // 3. Yields immediately to RESULT_OK_BTN
+        matches().clear()
+        matches() += matched(TemplateId.RESULT_OK_BTN, 0.50f, 0.95f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.50f, 0.95f), dispatcher.taps.last())
+
+        // 4. Yields immediately to LIBRARY_HEADER -> increments completedRuns & transitions to LIBRARY_LIST
+        matches().clear()
+        matches() += matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f)
+        engine.runSingleTick()
+        assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
+        assertEquals(1, engine.snapshot.value.completedRuns)
+    }
+}
