@@ -264,8 +264,9 @@ class AutomationEngine(
         }
 
         val templates = templatesProvider()
+        val scopedTemplates = relevantTemplatesForState(currentState, templates)
         val frameDiff = frameDiffDetector.computeDiffAndUpdate(frame)
-        val matches = frameMatcher.matchAll(frame, templates, settings.matchThreshold)
+        val matches = frameMatcher.matchAll(frame, scopedTemplates, settings.matchThreshold)
         val topMatches = matches.values.sortedByDescending { it.score }.take(5)
 
         publishTelemetry(now, topMatches, frameDiff)
@@ -281,7 +282,7 @@ class AutomationEngine(
         }
 
         // Fast menu responsiveness: minimal debounce only so we don't double-tap same frame
-        val minDebounce = if (bellSprintActive) 220L else 320L
+        val minDebounce = if (bellSprintActive) 120L else 160L
         if (currentState != FarmState.IN_COMBAT &&
             currentState != FarmState.POST_QUEST_RESULTS &&
             now - lastActionAtMs < minDebounce
@@ -585,9 +586,8 @@ class AutomationEngine(
         // Universal difficulty row matching via cyan 詳情 button (works for 究極/極/上級/中級)
         val detailTpl = templates[TemplateId.DIFFICULTY_DETAIL_BTN]
         if (detailTpl != null) {
-            val helperEngine = VisionEngine()
-            val prepared = helperEngine.prepareFrame(frame)
-            val rows = helperEngine.findAllVerticalMatches(
+            val prepared = quickVisionEngine.prepareFrame(frame)
+            val rows = quickVisionEngine.findAllVerticalMatches(
                 preparedFrame = prepared,
                 template = detailTpl,
                 threshold = settings.matchThreshold
@@ -823,6 +823,7 @@ class AutomationEngine(
         consecutiveLowDiffShots = 0
         consecutiveMissingBattleAnchorFrames = 0
         playfieldSettlement.reset()
+        combatVision.resetTurnCache()
         questStartedAtMs = now
         lastCombatShotAtMs = 0L
         lastHighMotionAtMs = 0L
@@ -1037,10 +1038,11 @@ class AutomationEngine(
         }
         lastActionAtMs = now
 
-        // Post-Shot Launch Verification: sample 2 frames over the next 650ms
+        // Early-exit Post-Shot Launch Verification: up to 3 samples at 220ms (660ms max),
+        // breaking immediately as soon as motion spikes so confirmed launches return in ~220ms!
         var maxSpike = 0f
         var prevSampled = frame
-        for (i in 0 until 2) {
+        for (i in 0 until POST_SHOT_VERIFY_MAX_SAMPLES) {
             sleeper(POST_SHOT_VERIFY_STEP_MS)
             val postFrame = frameProvider() ?: continue
             val dFromStart = combatVision.computePlayfieldMotionDelta(frame, postFrame)
@@ -1048,6 +1050,9 @@ class AutomationEngine(
             if (dFromStart > maxSpike) maxSpike = dFromStart
             if (dFromPrev > maxSpike) maxSpike = dFromPrev
             prevSampled = postFrame
+            if (maxSpike >= CombatVision.LAUNCH_SPIKE_THRESHOLD) {
+                break
+            }
         }
 
         if (maxSpike >= CombatVision.LAUNCH_SPIKE_THRESHOLD) {
@@ -1154,7 +1159,11 @@ class AutomationEngine(
             return ShotDecision(drag = drag, mode = "FALLBACK", confidence = 0f, aimResult = null)
         }
 
-        val aim = combatVision.computeAllyAim(frame, expectedSlotIndex = expectedSlotIndex)
+        val aim = combatVision.computeAllyAim(
+            frame = frame,
+            expectedSlotIndex = expectedSlotIndex,
+            nudgeFromCardinal = consecutiveLowDiffShots >= 1
+        )
         val validSmartAim = aim != null &&
             aim.confidence >= CombatVision.SMART_AIM_MIN_CONFIDENCE &&
             aim.activeUnit.y in 0.14f..0.76f &&
@@ -1324,6 +1333,7 @@ class AutomationEngine(
         }
 
         // Immediate animation fast-forwarding: tap safe top dead-zone (x: 0.50+-0.04, y: 0.14+-0.02)
+        // State-scoped matching already runs every 80ms for RESULT_OK_BTN / CLEAR_SUMMARY_OK_LEFT / MODAL_OK_BTN.
         val skipIntervalMs = settings.rewardSkipSpeed.intervalMs
         if (now - lastRapidSkipAtMs >= skipIntervalMs) {
             lastRapidSkipAtMs = now
@@ -1331,39 +1341,6 @@ class AutomationEngine(
             dispatcher.tap(safePt, nextPostQuestTapDurationMs())
             lastActionAtMs = now
             postQuestSafeTapCount++
-
-            // Quick OK ROI check right after every 2nd safe-zone tap (<200ms reaction):
-            // checks RESULT_OK_BTN, CLEAR_SUMMARY_OK_LEFT, and MODAL_OK_BTN!
-            if (postQuestSafeTapCount % 2 == 0) {
-                val quickIds = listOf(
-                    TemplateId.RESULT_OK_BTN,
-                    TemplateId.CLEAR_SUMMARY_OK_LEFT,
-                    TemplateId.MODAL_OK_BTN
-                )
-                val presentTemplates = quickIds.mapNotNull { templates[it] }
-                val freshFrame = if (presentTemplates.isNotEmpty()) frameProvider() else null
-                if (freshFrame != null) {
-                    val preparedQuick = quickVisionEngine.prepareFrame(freshFrame)
-                    for (okTpl in presentTemplates) {
-                        val okMatch = quickVisionEngine.matchTemplate(
-                            preparedFrame = preparedQuick,
-                            template = okTpl,
-                            threshold = settings.matchThreshold
-                        )
-                        if (okMatch.matched) {
-                            val afterNow = clockMs()
-                            performPostQuestButtonTap(
-                                dispatcher,
-                                NormalizedPoint(okMatch.centerNormX, okMatch.centerNormY),
-                                afterNow,
-                                "極速補偵測結算 OK (${okTpl.id.name})"
-                            )
-                            stateEnteredAtMs = afterNow
-                            break
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1541,6 +1518,7 @@ class AutomationEngine(
         consecutiveLowDiffShots = 0
         consecutiveMissingBattleAnchorFrames = 0
         playfieldSettlement.reset()
+        combatVision.resetTurnCache()
         networkRetryCount = 0
         consecutiveStagnantScrolls = 0
         watchdogDismissAttempted = false
@@ -1612,24 +1590,25 @@ class AutomationEngine(
     }
 
     companion object {
-        const val BELL_SPRINT_MENU_POLL_MS = 180L
-        const val MENU_POLL_MS = 200L
-        const val COMBAT_POLL_MS = 250L
-        const val POST_QUEST_POLL_MS = 130L
-        const val POST_QUEST_TAP_MIN_MS = 75L
-        const val POST_QUEST_TAP_MAX_MS = 90L
-        const val POST_QUEST_BTN_COOLDOWN_MIN_MS = 220L
-        const val POST_QUEST_BTN_COOLDOWN_MAX_MS = 280L
-        const val HOME_HUB_NAV_COOLDOWN_MS = 1500L
+        const val BELL_SPRINT_MENU_POLL_MS = 100L
+        const val MENU_POLL_MS = 120L
+        const val COMBAT_POLL_MS = 180L
+        const val POST_QUEST_POLL_MS = 80L
+        const val POST_QUEST_TAP_MIN_MS = 60L
+        const val POST_QUEST_TAP_MAX_MS = 75L
+        const val POST_QUEST_BTN_COOLDOWN_MIN_MS = 110L
+        const val POST_QUEST_BTN_COOLDOWN_MAX_MS = 150L
+        const val HOME_HUB_NAV_COOLDOWN_MS = 850L
         const val HIGH_MOTION_COMBO_DELTA = 12.0f
-        const val MISSING_ANCHOR_HANDOFF_FRAMES = 3
-        const val MIN_LAUNCH_SETTLE_MS = 2400L
-        const val POST_LAUNCH_SETTLE_WAIT_MS = 2400L
-        const val POST_SHOT_VERIFY_STEP_MS = 325L // 2 samples over 650ms
+        const val MISSING_ANCHOR_HANDOFF_FRAMES = 2
+        const val MIN_LAUNCH_SETTLE_MS = 1150L
+        const val POST_LAUNCH_SETTLE_WAIT_MS = 1150L
+        const val POST_SHOT_VERIFY_STEP_MS = 220L // up to 3 samples (660ms max) with early-exit on motion spike
+        const val POST_SHOT_VERIFY_MAX_SAMPLES = 3
         const val REQUIRED_STILL_FRAMES = 2
         const val SS_ACTIVATE_DELAY_MS = 250L
-        const val RAPID_SKIP_INTERVAL_MS = 170L
-        const val COMBAT_IDLE_FORCE_SHOT_MS = 6_500L
+        const val RAPID_SKIP_INTERVAL_MS = 90L
+        const val COMBAT_IDLE_FORCE_SHOT_MS = 4_500L
         const val BELL_SPRINT_DURATION_MS = 120L * 60L * 1000L // 2 hours (120 minutes)
 
         const val STAMINA_MIN_HIGH_CONFIDENCE = 0.88f
@@ -1641,8 +1620,134 @@ class AutomationEngine(
         const val NON_COMBAT_PAUSE_MS = 50_000L
         const val DIFFICULTY_DRAWER_WAIT_MS = 2_800L
         const val MENU_SELF_HEAL_MS = 3_500L
-        const val HELPER_SETTLE_MS = 450L
+        const val HELPER_SETTLE_MS = 220L
         const val CONFIRM_DECK_SELF_HEAL_MS = 2_500L
+
+        private val GLOBAL_SAFETY_TEMPLATES: Set<TemplateId> = setOf(
+            TemplateId.BOX_FULL_POPUP,
+            TemplateId.INSUFFICIENT_POINTS_POPUP,
+            TemplateId.USE_GOLDEN_BELL_BTN,
+            TemplateId.CONFIRM_YES_BTN,
+            TemplateId.NETWORK_ERROR_RETRY_BTN,
+            TemplateId.DATE_CHANGE_POPUP,
+            TemplateId.MODAL_OK_BTN,
+            TemplateId.RESULT_OK_BTN
+        )
+
+        private val STATE_TEMPLATES: Map<FarmState, Set<TemplateId>> = mapOf(
+            FarmState.IN_COMBAT to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.IN_BATTLE_ANCHOR,
+                TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.BATTLE_MENU_BTN,
+                TemplateId.CONTINUE_POPUP,
+                TemplateId.GIVE_UP_BTN,
+                TemplateId.RETIRE_QUEST_BTN,
+                TemplateId.SS_READY_BADGE,
+                TemplateId.CLEAR_BANNER,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN,
+                TemplateId.LIBRARY_HEADER
+            )),
+            FarmState.POST_QUEST_RESULTS to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.LIBRARY_HEADER,
+                TemplateId.IN_BATTLE_ANCHOR,
+                TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.CLEAR_SUMMARY_OK_LEFT,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN,
+                TemplateId.HOME_ADVENTURE_BTN,
+                TemplateId.ADVENTURE_LIBRARY_BTN,
+                TemplateId.CLEAR_BANNER
+            )),
+            FarmState.LIBRARY_LIST to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.LIBRARY_HEADER,
+                TemplateId.NO_QUESTS_LEFT,
+                TemplateId.DIFFICULTY_DETAIL_BTN,
+                TemplateId.DIFFICULTY_BTN,
+                TemplateId.SOLO_PLAY_BTN,
+                TemplateId.HELPER_SCREEN_HEADER,
+                TemplateId.START_QUEST_BTN,
+                TemplateId.IN_BATTLE_ANCHOR,
+                TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.CLEAR_BANNER,
+                TemplateId.CLEAR_SUMMARY_OK_LEFT,
+                TemplateId.HOME_ADVENTURE_BTN,
+                TemplateId.ADVENTURE_LIBRARY_BTN,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN
+            )),
+            FarmState.SELECT_DIFFICULTY to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.LIBRARY_HEADER,
+                TemplateId.DIFFICULTY_DETAIL_BTN,
+                TemplateId.DIFFICULTY_BTN,
+                TemplateId.CLEARED_STAMP,
+                TemplateId.STAR5_RESTRICTION_BADGE,
+                TemplateId.SOLO_PLAY_BTN,
+                TemplateId.LOW_STAMINA_POPUP,
+                TemplateId.HELPER_SCREEN_HEADER,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN
+            )),
+            FarmState.SELECT_MODE to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.SOLO_PLAY_BTN,
+                TemplateId.LOW_STAMINA_POPUP,
+                TemplateId.HELPER_SCREEN_HEADER,
+                TemplateId.START_QUEST_BTN,
+                TemplateId.DIFFICULTY_DETAIL_BTN,
+                TemplateId.DIFFICULTY_BTN,
+                TemplateId.LIBRARY_HEADER,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN
+            )),
+            FarmState.PRE_ENTRY_GUARDRAILS to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.LOW_STAMINA_POPUP,
+                TemplateId.USE_STAMINA_MIN_BTN,
+                TemplateId.HELPER_SCREEN_HEADER,
+                TemplateId.START_QUEST_BTN,
+                TemplateId.SOLO_PLAY_BTN,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN
+            )),
+            FarmState.SELECT_HELPER to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.HELPER_SCREEN_HEADER,
+                TemplateId.SELF_HELPER_TAB,
+                TemplateId.LOW_STAMINA_POPUP,
+                TemplateId.START_QUEST_BTN,
+                TemplateId.SOLO_PLAY_BTN,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN
+            )),
+            FarmState.CONFIRM_DECK to (GLOBAL_SAFETY_TEMPLATES + setOf(
+                TemplateId.START_QUEST_BTN,
+                TemplateId.LOW_STAMINA_POPUP,
+                TemplateId.HELPER_SCREEN_HEADER,
+                TemplateId.IN_BATTLE_ANCHOR,
+                TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.BATTLE_MENU_BTN,
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+                TemplateId.BACK_TO_LIST_BTN
+            ))
+        )
+
+        /**
+         * Returns only the templates relevant to `state` (always including global safety/interrupt
+         * guardrails), skipping heavy unrelated templates such as the 178x182 SOLO_PLAY_BTN during
+         * IN_COMBAT and POST_QUEST_RESULTS for 3x-4x faster vision ticks.
+         */
+        fun relevantTemplatesForState(
+            state: FarmState,
+            all: Map<TemplateId, VisionTemplate>
+        ): Map<TemplateId, VisionTemplate> {
+            val allowed = STATE_TEMPLATES[state] ?: return all
+            if (all.isEmpty()) return all
+            val filtered = LinkedHashMap<TemplateId, VisionTemplate>(allowed.size)
+            for ((id, tpl) in all) {
+                if (id in allowed) {
+                    filtered[id] = tpl
+                }
+            }
+            return filtered
+        }
 
         const val DIFFICULTY_BAR_SAFE_TAP_X = 0.42f
         const val GRID_5COL_COUNT = 5

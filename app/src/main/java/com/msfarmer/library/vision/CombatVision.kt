@@ -13,7 +13,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.random.Random
 
 data class AllyAimResult(
     val activeUnit: NormalizedPoint,
@@ -102,9 +101,30 @@ class PlayfieldSettlementTracker(
  */
 class CombatVision {
 
-    private val cachedBadgeGlyphs: Array<FloatArray> = Array(4) { idx ->
+    private val defaultBadgeGlyphs: Array<FloatArray> = Array(4) { idx ->
         parseAsciiGlyph(DEFAULT_BADGE_GLYPHS[idx])
     }
+
+    private val cachedBadgeGlyphs: Array<FloatArray> = Array(4) { idx ->
+        defaultBadgeGlyphs[idx].copyOf()
+    }
+
+    private val lastKnownSlotPositions: Array<NormalizedPoint?> = arrayOfNulls(4)
+
+    fun resetTurnCache() {
+        for (i in 0 until 4) {
+            lastKnownSlotPositions[i] = null
+        }
+    }
+
+    internal fun defaultBadgeGlyph(slotIndex: Int): FloatArray =
+        defaultBadgeGlyphs[slotIndex.coerceIn(0, 3)]
+
+    internal fun cachedBadgeGlyph(slotIndex: Int): FloatArray =
+        cachedBadgeGlyphs[slotIndex.coerceIn(0, 3)]
+
+    internal fun scoreBadgeGlyph(a: FloatArray, b: FloatArray): Float =
+        scoreGlyphShifted(a, b)
 
     /**
      * Resolves the active portrait slot (0..3 for 1P..4P):
@@ -253,12 +273,15 @@ class CombatVision {
      * 2. Fallback (synthetic/dark arenas): locates glowing active unit + vivid-chroma allies.
      * Applies `guardWallBounceAngle` so launch angles stay >= 10° away from pure H/V wall bounces.
      */
-    fun computeAllyAim(frame: RgbImage, expectedSlotIndex: Int? = null): AllyAimResult? {
+    fun computeAllyAim(
+        frame: RgbImage,
+        expectedSlotIndex: Int? = null,
+        nudgeFromCardinal: Boolean = false
+    ): AllyAimResult? {
         val portraitAim = detectTeamOrderPortraitAim(frame, expectedSlotIndex)
         if (portraitAim != null) {
-            // Direct team-order aim: use a gentle 3.5° micro-tilt only if within 3.5° of pure H/V
-            // so straight-line shots (like 4th -> 1st vertically or 1st -> 4th horizontally) still
-            // hit the ally dead-on without 12° off-target deflection or infinite 0° wall bounces.
+            // Direct team-order aim: fire DEAD STRAIGHT through the ally's center (0° deflection)
+            // on normal turns; only apply a tiny 2.5° cardinal nudge if the previous shot stalled.
             val rawDirect = computeAimVector(
                 activeUnit = portraitAim.activeUnit,
                 targetAlly = portraitAim.targetAlly,
@@ -268,13 +291,35 @@ class CombatVision {
                 screenHeight = frame.height,
                 applyWallBounceGuard = false
             )
-            val (ux, uy) = clampUnitLaunchVector(rawDirect.launchUx, rawDirect.launchUy, DIRECT_AIM_MIN_CARDINAL_DEG)
+            if (!nudgeFromCardinal) {
+                return rawDirect
+            }
+            val (ux, uy) = clampUnitLaunchVector(rawDirect.launchUx, rawDirect.launchUy, STALLED_NUDGE_CARDINAL_DEG)
             var angleDeg = atan2(-uy, ux) * 180.0 / PI
             if (angleDeg < 0.0) angleDeg += 360.0
             return rawDirect.copy(launchAngleDeg = angleDeg, launchUx = ux, launchUy = uy)
         }
-        val raw = detectAllyBadgesAim(frame, expectedSlotIndex) ?: detectGlowAndChromaAim(frame, expectedSlotIndex)
-            ?: return null
+        val badgeAim = detectAllyBadgesAim(frame, expectedSlotIndex)
+        if (badgeAim != null) {
+            // Never blindly deflect a confirmed ally-to-ally shot by 12°
+            val rawBadge = computeAimVector(
+                activeUnit = badgeAim.activeUnit,
+                targetAlly = badgeAim.targetAlly,
+                confidence = badgeAim.confidence,
+                activeSlotIndex = badgeAim.activeSlotIndex,
+                screenWidth = frame.width,
+                screenHeight = frame.height,
+                applyWallBounceGuard = false
+            )
+            if (!nudgeFromCardinal) {
+                return rawBadge
+            }
+            val (ux, uy) = clampUnitLaunchVector(rawBadge.launchUx, rawBadge.launchUy, STALLED_NUDGE_CARDINAL_DEG)
+            var angleDeg = atan2(-uy, ux) * 180.0 / PI
+            if (angleDeg < 0.0) angleDeg += 360.0
+            return rawBadge.copy(launchAngleDeg = angleDeg, launchUx = ux, launchUy = uy)
+        }
+        val raw = detectGlowAndChromaAim(frame, expectedSlotIndex) ?: return null
         return computeAimVector(
             activeUnit = raw.activeUnit,
             targetAlly = raw.targetAlly,
@@ -282,7 +327,7 @@ class CombatVision {
             activeSlotIndex = raw.activeSlotIndex,
             screenWidth = frame.width,
             screenHeight = frame.height,
-            applyWallBounceGuard = true
+            applyWallBounceGuard = false
         )
     }
 
@@ -298,7 +343,8 @@ class CombatVision {
         val ballNormX: Float,
         val ballNormY: Float,
         val pixelCount: Int,
-        val glyph: FloatArray // 24x12 binary red mask (size = 288)
+        val glyph: FloatArray, // 24x12 binary red mask (size = 288)
+        val widthNorm: Float = 0f
     )
 
     /**
@@ -306,13 +352,16 @@ class CombatVision {
      * 1. Detects all playfield red+white ally badges via pixel-level connected-component run fusion
      *    over BADGE_PLAYFIELD_ROI (x: 0.008..0.992, y: 0.13..0.75) so wall-adjacent units never clip.
      * 2. On Turn 1 horizontal formation (4 badges, ySpread <= 0.08), sorts left-to-right (1P..4P)
-     *    and refreshes `cachedBadgeGlyphs` for the current device's exact rendered font.
+     *    and refreshes `cachedBadgeGlyphs[s]` ONLY when clean (`widthNorm <= 0.095f` and score vs
+     *    DEFAULT_BADGE_GLYPHS[s] >= 0.72f) so aura sparkles never corrupt the cache.
      * 3. On Turn 2+ (scattered units), matches each detected badge's 24x12 binary red mask against
      *    the 4 reference glyphs (`0.60 * zeroMeanNCC + 0.40 * binaryIoU`, ±2-col shift tolerance,
      *    threshold > 0.35) and solves the exact 1-to-1 permutation assignment (4! = 24).
-     * 4. Applies the team-order targeting policy:
-     *    - On 1P/2P/3P's turn (slot 0..2): ALWAYS aim directly at 4P (slot 3)!
-     *    - On 4P's turn (slot 3): aim at a random 1P..3P teammate (slot 0..2)!
+     * 4. Applies deterministic team-order targeting:
+     *    - On 1P/2P/3P's turn (slot 0..2): ALWAYS aim straight at 4P (slot 3)!
+     *    - On 4P's turn (slot 3): deterministically score each visible 1P..3P teammate by
+     *      double-ally straight ray bonus (+10.0 per extra teammate within perp <= 0.065)
+     *      plus (-dist + 0.25 * glyphScore).
      */
     internal fun detectTeamOrderPortraitAim(frame: RgbImage, expectedSlotIndex: Int?): AllyAimResult? {
         if (frame.width < 120 || frame.height < 200) return null
@@ -320,11 +369,16 @@ class CombatVision {
         val rawBadges = detectConnectedBadgeComponents(frame)
         if (rawBadges.size < 2) return null
 
-        // Filter out non-badge red objects (e.g. red heart drops) that fail the 0.35 glyph threshold
-        val validBadges = rawBadges.mapNotNull { b ->
+        val scoredRaw = rawBadges.map { b ->
             val scores = FloatArray(4) { s -> scoreGlyphShifted(b.glyph, cachedBadgeGlyphs[s]) }
-            val bestScore = scores.maxOrNull() ?: -1f
-            if (bestScore > BADGE_GLYPH_MIN_SCORE) b to scores else null
+            b to scores
+        }
+
+        // Filter out non-badge red objects (e.g. red heart drops) that fail the 0.35 glyph threshold
+        val validBadges = scoredRaw.filter { (_, scores) -> (scores.maxOrNull() ?: -1f) > BADGE_GLYPH_MIN_SCORE }
+        val weakBadges = scoredRaw.filter { (_, scores) ->
+            val best = scores.maxOrNull() ?: -1f
+            best in BADGE_GLYPH_WEAK_MIN_SCORE..BADGE_GLYPH_MIN_SCORE
         }
         if (validBadges.size < 2) return null
 
@@ -336,59 +390,129 @@ class CombatVision {
         val expected = (expectedSlotIndex ?: 0).coerceIn(0, 3)
 
         // When all 4 units are in initial horizontal formation (Turn 1), left-to-right IS 1P..4P!
-        // Refresh cachedBadgeGlyphs so we adapt to the current device's exact font/DPI.
+        // Refresh cachedBadgeGlyphs[s] ONLY when the capture is clean (no aura halo bloat).
         val ySpread = topBadges.maxOf { it.first.ballNormY } - topBadges.minOf { it.first.ballNormY }
-        val slotToBadge: Map<Int, Pair<DetectedBadge, Float>> = if (topBadges.size == 4 && ySpread <= 0.08f) {
+        val slotToBadge: MutableMap<Int, Pair<DetectedBadge, Float>> = if (topBadges.size == 4 && ySpread <= 0.08f) {
             val sorted = topBadges.sortedBy { it.first.ballNormX }
             for (s in 0 until 4) {
-                cachedBadgeGlyphs[s] = sorted[s].first.glyph.copyOf()
+                val badge = sorted[s].first
+                val cleanScore = scoreGlyphShifted(badge.glyph, defaultBadgeGlyphs[s])
+                if (badge.widthNorm <= TURN1_CLEAN_BADGE_MAX_WIDTH_NORM && cleanScore >= TURN1_CLEAN_GLYPH_MIN_SCORE) {
+                    cachedBadgeGlyphs[s] = badge.glyph.copyOf()
+                }
             }
-            (0..3).associateWith { s -> sorted[s].first to (sorted[s].second[s].coerceAtLeast(0.80f)) }
+            (0..3).associateWith { s -> sorted[s].first to (sorted[s].second[s].coerceAtLeast(0.80f)) }.toMutableMap()
         } else {
             val assigned = assignBadgesToSlots(topBadges.map { it.second })
-            assigned.mapValues { (slot, bIdx) -> topBadges[bIdx].first to topBadges[bIdx].second[slot] }
+            assigned.mapValues { (slot, bIdx) -> topBadges[bIdx].first to topBadges[bIdx].second[slot] }.toMutableMap()
         }
 
         // Always trust deterministic team order (expectedSlotIndex)
         val activeSlot = expected
-        val activePair = slotToBadge[activeSlot] ?: return null
-        val activeUnit = activePair.first
+
+        // If any slot (especially activeSlot or target 4P) is missing and an unused weak badge
+        // (score 0.22..0.35) exists, assign it to the best missing slot by elimination before
+        // falling back to lastKnownSlotPositions.
+        if (slotToBadge.size < 4 && weakBadges.isNotEmpty()) {
+            val missingSlots = (0..3).filter { it !in slotToBadge }.toMutableList()
+            val unusedWeak = weakBadges.filter { (wb, _) ->
+                slotToBadge.values.none { (eb, _) ->
+                    hypot((wb.ballNormX - eb.ballNormX).toDouble(), (wb.ballNormY - eb.ballNormY).toDouble()) < 0.05
+                }
+            }.toMutableList()
+            while (missingSlots.isNotEmpty() && unusedWeak.isNotEmpty()) {
+                var bestSlot = -1
+                var bestWeakIdx = -1
+                var bestScore = BADGE_GLYPH_WEAK_MIN_SCORE - 0.001f
+                for (s in missingSlots) {
+                    for (wIdx in unusedWeak.indices) {
+                        val sc = unusedWeak[wIdx].second[s]
+                        if (sc > bestScore) {
+                            bestScore = sc
+                            bestSlot = s
+                            bestWeakIdx = wIdx
+                        }
+                    }
+                }
+                if (bestSlot == -1 || bestWeakIdx == -1) break
+                val chosen = unusedWeak.removeAt(bestWeakIdx)
+                slotToBadge[bestSlot] = chosen.first to chosen.second[bestSlot]
+                missingSlots.remove(bestSlot)
+            }
+        }
+
+        // Update cached last-known positions for all matched slots
+        for ((s, pair) in slotToBadge) {
+            lastKnownSlotPositions[s] = NormalizedPoint(pair.first.ballNormX, pair.first.ballNormY)
+        }
+
+        val activePair = slotToBadge[activeSlot]
+        val activePoint: NormalizedPoint
+        val activeGlyphScore: Float
+        if (activePair != null) {
+            activePoint = NormalizedPoint(activePair.first.ballNormX, activePair.first.ballNormY)
+            activeGlyphScore = activePair.second
+        } else {
+            val cachedPos = lastKnownSlotPositions[activeSlot] ?: return null
+            activePoint = cachedPos
+            activeGlyphScore = 0.25f
+        }
 
         val slot4Pair = slotToBadge[3]
         val team123Pairs = (0..2).mapNotNull { s ->
             val p = slotToBadge[s] ?: return@mapNotNull null
             if (s == activeSlot) return@mapNotNull null
-            val dist = hypot((p.first.ballNormX - activeUnit.ballNormX).toDouble(), (p.first.ballNormY - activeUnit.ballNormY).toDouble())
+            val dist = hypot((p.first.ballNormX - activePoint.x).toDouble(), (p.first.ballNormY - activePoint.y).toDouble())
             if (dist >= 0.06) p else null
         }
 
         val targetBadge: DetectedBadge = when {
             activeSlot in 0..2 &&
                 slot4Pair != null &&
-                hypot((slot4Pair.first.ballNormX - activeUnit.ballNormX).toDouble(), (slot4Pair.first.ballNormY - activeUnit.ballNormY).toDouble()) >= 0.06 -> {
+                hypot((slot4Pair.first.ballNormX - activePoint.x).toDouble(), (slot4Pair.first.ballNormY - activePoint.y).toDouble()) >= 0.06 -> {
                 slot4Pair.first
             }
             activeSlot == 3 && team123Pairs.isNotEmpty() -> {
-                team123Pairs[Random.nextInt(team123Pairs.size)].first
+                // Deterministic 4P targeting: prefer straight ray piercing 2+ teammates (perp <= 0.065),
+                // breaking ties by nearest, highest-confidence teammate (-dist + 0.25 * glyphScore).
+                team123Pairs.maxByOrNull { cand ->
+                    val dx = (cand.first.ballNormX - activePoint.x).toDouble()
+                    val dy = (cand.first.ballNormY - activePoint.y).toDouble()
+                    val dist = hypot(dx, dy).coerceAtLeast(1e-4)
+                    val ux = dx / dist
+                    val uy = dy / dist
+                    val extraAlliesOnRay = team123Pairs.count { other ->
+                        if (other === cand) return@count false
+                        val odx = (other.first.ballNormX - activePoint.x).toDouble()
+                        val ody = (other.first.ballNormY - activePoint.y).toDouble()
+                        val proj = odx * ux + ody * uy
+                        val perp = abs(odx * (-uy) + ody * ux)
+                        proj > 0.04 && perp <= 0.065
+                    }
+                    extraAlliesOnRay * 10.0 - dist + 0.25 * cand.second.toDouble()
+                }!!.first
             }
             else -> {
                 slotToBadge.entries
                     .filter { (s, p) ->
                         s != activeSlot &&
-                            hypot((p.first.ballNormX - activeUnit.ballNormX).toDouble(), (p.first.ballNormY - activeUnit.ballNormY).toDouble()) >= 0.06
+                            hypot((p.first.ballNormX - activePoint.x).toDouble(), (p.first.ballNormY - activePoint.y).toDouble()) >= 0.06
                     }
                     .maxByOrNull { (_, p) -> p.second }
                     ?.value?.first ?: return null
             }
         }
 
-        val glyphScore = activePair.second.coerceIn(0f, 1f)
+        val glyphScore = activeGlyphScore.coerceIn(0f, 1f)
         val confidence = (0.72f + 0.28f * glyphScore).coerceIn(0f, 1f)
         return computeAimVector(
-            activeUnit = NormalizedPoint(activeUnit.ballNormX, activeUnit.ballNormY),
+            activeUnit = activePoint,
             targetAlly = NormalizedPoint(targetBadge.ballNormX, targetBadge.ballNormY),
             confidence = confidence,
-            activeSlotIndex = activeSlot
+            activeSlotIndex = activeSlot,
+            screenWidth = frame.width,
+            screenHeight = frame.height,
+            applyWallBounceGuard = false
         )
     }
 
@@ -490,7 +614,7 @@ class CombatVision {
         val y1 = min(h - 1 - off, (h * BADGE_PLAYFIELD_ROI.bottom).toInt())
         if (x1 <= x0 || y1 <= y0) return emptyList()
 
-        val gapX = max(4, (w * 0.022f).toInt())
+        val gapX = max(7, (w * 0.016f).roundToInt())
         val gapY = max(2, (h * 0.004f).toInt())
 
         class Comp(
@@ -608,6 +732,98 @@ class CombatVision {
                 }
             }
             if (kept < minPts) continue
+
+            // Trim sparse horizontal edge columns (aura sparkles) ONLY when badge is bloated wider than normal (>9.2% of width)
+            val rawSpan = tx1 - tx0 + 1
+            if (rawSpan > (w * 0.092f).toInt()) {
+                val colCounts = IntArray(rawSpan)
+                for (i in c.xs.indices) {
+                    val py = c.ys[i]
+                    if (abs(py - medY) <= bandY) {
+                        val col = c.xs[i] - tx0
+                        if (col in 0 until rawSpan) colCounts[col]++
+                    }
+                }
+                val minBlankGap = max(3, (3f * (w / 540f)).roundToInt())
+                val maxSparkleCols = max(3, (5f * (w / 540f)).roundToInt())
+                var trimL = 0
+                var trimR = rawSpan - 1
+
+                // Scan left edge: drop sparse leading clusters (max col count < 2, width <= maxSparkleCols) separated by >= minBlankGap
+                var i = trimL
+                while (i <= trimR) {
+                    if (colCounts[i] == 0) {
+                        var gapEnd = i
+                        while (gapEnd <= trimR && colCounts[gapEnd] == 0) gapEnd++
+                        val gapLen = gapEnd - i
+                        if (gapLen >= minBlankGap && gapEnd <= trimR) {
+                            val prefixWidth = i - trimL
+                            var prefixMax = 0
+                            for (k in trimL until i) {
+                                if (colCounts[k] > prefixMax) prefixMax = colCounts[k]
+                            }
+                            if (prefixWidth <= maxSparkleCols && prefixMax < 2) {
+                                trimL = gapEnd
+                                i = gapEnd
+                                continue
+                            } else {
+                                break
+                            }
+                        }
+                        i = gapEnd
+                    } else {
+                        i++
+                    }
+                }
+
+                // Scan right edge: drop sparse trailing clusters (max col count < 2, width <= maxSparkleCols) separated by >= minBlankGap
+                var j = trimR
+                while (j >= trimL) {
+                    if (colCounts[j] == 0) {
+                        var gapStart = j
+                        while (gapStart >= trimL && colCounts[gapStart] == 0) gapStart--
+                        val gapLen = j - gapStart
+                        if (gapLen >= minBlankGap && gapStart >= trimL) {
+                            val suffixWidth = trimR - j
+                            var suffixMax = 0
+                            for (k in (j + 1)..trimR) {
+                                if (colCounts[k] > suffixMax) suffixMax = colCounts[k]
+                            }
+                            if (suffixWidth <= maxSparkleCols && suffixMax < 2) {
+                                trimR = gapStart
+                                j = gapStart
+                                continue
+                            } else {
+                                break
+                            }
+                        }
+                        j = gapStart
+                    } else {
+                        j--
+                    }
+                }
+
+                val newTx0 = tx0 + trimL
+                val newTx1 = tx0 + trimR
+                if (newTx0 > tx0 || newTx1 < tx1) {
+                    tx0 = newTx0
+                    tx1 = newTx1
+                    ty0 = Int.MAX_VALUE
+                    ty1 = Int.MIN_VALUE
+                    kept = 0
+                    for (idx in c.xs.indices) {
+                        val px = c.xs[idx]
+                        val py = c.ys[idx]
+                        if (px in tx0..tx1 && abs(py - medY) <= bandY) {
+                            if (py < ty0) ty0 = py
+                            if (py > ty1) ty1 = py
+                            kept++
+                        }
+                    }
+                    if (kept < minPts) continue
+                }
+            }
+
             val bw = tx1 - tx0 + 1
             val bh = ty1 - ty0 + 1
             if (bw < minW || bw > maxW || bh < minH || bh > maxH) continue
@@ -637,7 +853,7 @@ class CombatVision {
             val cx = ((tx0 + tx1) * 0.5f / w).coerceIn(0f, 1f)
             val cy = ((ty0 + ty1) * 0.5f / h).coerceIn(0f, 1f)
             val ballY = (cy + 0.042f).coerceIn(0.14f, 0.745f)
-            result.add(DetectedBadge(cx, cy, cx, ballY, kept, glyph))
+            result.add(DetectedBadge(cx, cy, cx, ballY, kept, glyph, widthNorm = bw.toFloat() / w.toFloat()))
         }
         return result
     }
@@ -1023,6 +1239,10 @@ class CombatVision {
         const val GLYPH_W = 24
         const val GLYPH_H = 12
         const val BADGE_GLYPH_MIN_SCORE = 0.35f
+        const val BADGE_GLYPH_WEAK_MIN_SCORE = 0.22f
+        const val TURN1_CLEAN_BADGE_MAX_WIDTH_NORM = 0.095f
+        const val TURN1_CLEAN_GLYPH_MIN_SCORE = 0.72f
+        const val STALLED_NUDGE_CARDINAL_DEG = 2.5
 
         private val DEFAULT_BADGE_GLYPHS: Array<List<String>> = arrayOf(
             // 1st

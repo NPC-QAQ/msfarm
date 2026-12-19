@@ -199,21 +199,24 @@ class VisionReplayHarnessTest {
                         startY = 0.52f,
                         pullHeightFraction = CombatVision.DEFAULT_PULL_HEIGHT_FRACTION
                     )
-                    val angle = allyAim.launchAngleDeg
-                    val nearCardinal =
-                        angle < 3.0 || angle > 357.0 ||
-                            kotlin.math.abs(angle - 90.0) < 3.0 ||
-                            kotlin.math.abs(angle - 180.0) < 3.0 ||
-                            kotlin.math.abs(angle - 270.0) < 3.0
-                    if (nearCardinal) {
-                        failures.add("$fileName launchAngle=${"%.1f".format(angle)} is too close (<3 deg) to pure H/V wall bounce")
+                    if (fileName == "07_in_combat.png") {
+                        val distTo4P = kotlin.math.hypot(
+                            (allyAim.targetAlly.x - 0.80f).toDouble(),
+                            (allyAim.targetAlly.y - 0.65f).toDouble()
+                        )
+                        if (distTo4P > 0.08 || allyAim.launchAngleDeg !in 0.0..15.0) {
+                            failures.add(
+                                "$fileName expected 1P->4P near (0.80,0.65) with angle 0..15, got target=(%.3f,%.3f) angle=%.1f"
+                                    .format(allyAim.targetAlly.x, allyAim.targetAlly.y, allyAim.launchAngleDeg)
+                            )
+                        }
                     }
                     if (fileName == "09_in_combat_1p_ss_glow.png") {
                         // Verify 1st -> 4th targeting at BOTH 360x640 (prepared) and 540x960 (rawFrame)
                         for ((label, img) in listOf("360x640" to prepared, "540x960" to rawFrame)) {
                             val checkAim = combatVision.computeAllyAim(img, expectedSlotIndex = 0)
                             if (checkAim == null) {
-                                failures.add("$fileName ($label) computeAllyAim returned null")
+                                failures.add("$fileName ($label) computeAllyAim(1P) returned null")
                             } else {
                                 val distTo4P = kotlin.math.hypot(
                                     (checkAim.targetAlly.x - 0.69f).toDouble(),
@@ -226,6 +229,73 @@ class VisionReplayHarnessTest {
                                             .format(checkAim.targetAlly.x, checkAim.targetAlly.y, checkAim.launchAngleDeg)
                                     )
                                 }
+                            }
+
+                            // Verify 4P's turn (expectedSlotIndex = 3) deterministically targets a 1P..3P
+                            // teammate dead straight (< 1.0 deg error off true pixel vector, NO 3.5/12 deg tilt!)
+                            val aim4P = combatVision.computeAllyAim(img, expectedSlotIndex = 3)
+                            val aim4PRepeat = combatVision.computeAllyAim(img, expectedSlotIndex = 3)
+                            if (aim4P == null || aim4PRepeat == null) {
+                                failures.add("$fileName ($label) computeAllyAim(4P) returned null")
+                            } else {
+                                if (aim4P.targetAlly != aim4PRepeat.targetAlly) {
+                                    failures.add("$fileName ($label) 4P aiming must be deterministic, got ${aim4P.targetAlly} vs ${aim4PRepeat.targetAlly}")
+                                }
+                                val rawDxPx = (aim4P.targetAlly.x - aim4P.activeUnit.x).toDouble() * img.width
+                                val rawDyPx = (aim4P.targetAlly.y - aim4P.activeUnit.y).toDouble() * img.height
+                                var trueDeg = atan2(-rawDyPx, rawDxPx) * 180.0 / Math.PI
+                                if (trueDeg < 0.0) trueDeg += 360.0
+                                var errDeg = abs(aim4P.launchAngleDeg - trueDeg)
+                                if (errDeg > 180.0) errDeg = 360.0 - errDeg
+                                println(
+                                    "  [CombatVision 4P $label] active=(%.3f,%.3f) -> target=(%.3f,%.3f) launch=%.2f true=%.2f err=%.3f"
+                                        .format(
+                                            aim4P.activeUnit.x,
+                                            aim4P.activeUnit.y,
+                                            aim4P.targetAlly.x,
+                                            aim4P.targetAlly.y,
+                                            aim4P.launchAngleDeg,
+                                            trueDeg,
+                                            errDeg
+                                        )
+                                )
+                                if (errDeg >= 1.0) {
+                                    failures.add(
+                                        "$fileName ($label) 4P direct aim deflected by %.2f deg (must be < 1.0 deg, no wall-bounce tilt)"
+                                            .format(errDeg)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (fileName == "09_in_combat_idle_t1.png") {
+                        // Verify 4th's badge trims halo sparkles cleanly (score >= 0.70 vs DEFAULT_BADGE_GLYPHS[3])
+                        // and does NOT corrupt cachedBadgeGlyphs[3].
+                        val freshCv = CombatVision()
+                        val badges = freshCv.detectConnectedBadgeComponents(rawFrame)
+                            .sortedBy { it.ballNormX }
+                        val fourthBadge = badges.lastOrNull()
+                        if (fourthBadge == null || badges.size < 4) {
+                            failures.add("$fileName expected 4 badges for 4th trim check, got ${badges.size}")
+                        } else {
+                            val scoreVsDefault = freshCv.scoreBadgeGlyph(fourthBadge.glyph, freshCv.defaultBadgeGlyph(3))
+                            println(
+                                "  [BadgeTrim 4th] widthNorm=%.3f (px=%.1f) scoreVsDefault=%.3f"
+                                    .format(fourthBadge.widthNorm, fourthBadge.widthNorm * rawFrame.width, scoreVsDefault)
+                            )
+                            if (scoreVsDefault < 0.70f) {
+                                failures.add(
+                                    "$fileName 4th badge halo trim score=%.3f < 0.70 vs DEFAULT_BADGE_GLYPHS[3]"
+                                        .format(scoreVsDefault)
+                                )
+                            }
+                            freshCv.computeAllyAim(rawFrame, expectedSlotIndex = 0)
+                            val cacheScore = freshCv.scoreBadgeGlyph(freshCv.cachedBadgeGlyph(3), freshCv.defaultBadgeGlyph(3))
+                            if (cacheScore < 0.72f) {
+                                failures.add(
+                                    "$fileName cachedBadgeGlyphs[3] was corrupted (score=%.3f < 0.72 vs default)"
+                                        .format(cacheScore)
+                                )
                             }
                         }
                     }

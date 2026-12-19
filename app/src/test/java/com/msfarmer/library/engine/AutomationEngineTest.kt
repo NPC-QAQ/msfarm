@@ -230,13 +230,13 @@ class AutomationEngineTest {
             settings = AppSettings(helperSelectionMode = HelperSelectionMode.SELF_HELPER_FIRST)
         )
         setState(engine, FarmState.LIBRARY_LIST)
-        assertEquals(200L, engine.currentPollIntervalMs())
+        assertEquals(120L, engine.currentPollIntervalMs())
 
         engine.setBellSprint(true)
-        assertEquals(180L, engine.currentPollIntervalMs())
+        assertEquals(100L, engine.currentPollIntervalMs())
 
         setState(engine, FarmState.IN_COMBAT)
-        assertEquals(250L, engine.currentPollIntervalMs())
+        assertEquals(180L, engine.currentPollIntervalMs())
 
         // Self-helper card is already shown directly at top; taps HELPER_FIRST_SLOT (0.40, 0.51) directly
         setState(engine, FarmState.SELECT_HELPER)
@@ -381,14 +381,12 @@ class AutomationEngineTest {
         turnField.setInt(engine, 1)
 
         matches().clear() // Neither IN_BATTLE_ANCHOR nor BATTLE_MENU_BTN present
-        repeat(2) {
-            engine.runSingleTick()
-            assertEquals("Should stay in IN_COMBAT before 3 missing frames", FarmState.IN_COMBAT, engine.snapshot.value.state)
-        }
+        engine.runSingleTick()
+        assertEquals("Should stay in IN_COMBAT before 2 missing frames", FarmState.IN_COMBAT, engine.snapshot.value.state)
 
         engine.runSingleTick()
-        assertEquals("Should hand off to POST_QUEST_RESULTS after 3 missing frames", FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
-        assertEquals(130L, engine.currentPollIntervalMs())
+        assertEquals("Should hand off to POST_QUEST_RESULTS after 2 missing frames", FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
+        assertEquals(80L, engine.currentPollIntervalMs())
 
         // Boss cut-in recovery: if IN_BATTLE_ANCHOR reappears in POST_QUEST_RESULTS, bounce right back to IN_COMBAT
         matches() += matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)
@@ -440,5 +438,79 @@ class AutomationEngineTest {
         engine.runSingleTick()
         assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
         assertEquals(1, engine.snapshot.value.completedRuns)
+    }
+
+    @Test
+    fun earlyExitPostShotVerificationReturnsImmediatelyAfterFirstSpikeSample() = runTest {
+        val dispatcher = FakeDispatcher()
+        val logRepo = LogRepository()
+        val sleepCalls = mutableListOf<Long>()
+        val frames = ArrayDeque<RgbImage>().apply {
+            addLast(solidPlayfieldFrame(50, 50, 50)) // baseline
+            addLast(solidPlayfieldFrame(50, 50, 50)) // still #1
+            addLast(solidPlayfieldFrame(50, 50, 50)) // still #2 -> fires!
+            addLast(solidPlayfieldFrame(210, 210, 210)) // post-shot sample #1 -> immediate spike!
+            addLast(solidPlayfieldFrame(210, 210, 210)) // unused if early-exit works
+        }
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { if (frames.isNotEmpty()) frames.removeFirst() else solidPlayfieldFrame(210, 210, 210) },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> mapOf(matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)) },
+            logRepository = logRepo,
+            clockMs = {
+                nowMs += 200L
+                nowMs
+            },
+            sleeper = { ms -> sleepCalls.add(ms) },
+            random = Random(7)
+        )
+        setState(engine, FarmState.IN_COMBAT)
+
+        engine.runSingleTick()
+        engine.runSingleTick()
+        sleepCalls.clear()
+        engine.runSingleTick()
+
+        assertEquals(1, dispatcher.slingshots.size)
+        assertEquals(1, engine.snapshot.value.currentTurnCount)
+        assertEquals("Early-exit must stop after 1st post-shot verification sleep", 1, sleepCalls.size)
+        assertEquals(AutomationEngine.POST_SHOT_VERIFY_STEP_MS, sleepCalls.first())
+    }
+
+    @Test
+    fun stateScopedTemplateFilteringOmitsSoloPlayDuringCombatAndResultsWhileKeepingGuardrails() {
+        val dummyImg = dummyFrame()
+        val dummyRect = com.msfarmer.library.model.NormalizedRect(0f, 0f, 1f, 1f)
+        val all = TemplateId.entries.associateWith { id ->
+            com.msfarmer.library.vision.VisionTemplate(
+                id = id,
+                image = dummyImg,
+                roi = dummyRect,
+                sourceWidth = 540,
+                sourceHeight = 960
+            )
+        }
+
+        val combatTemplates = AutomationEngine.relevantTemplatesForState(FarmState.IN_COMBAT, all)
+        assertFalse("SOLO_PLAY_BTN must be omitted in IN_COMBAT", TemplateId.SOLO_PLAY_BTN in combatTemplates)
+        assertTrue(TemplateId.IN_BATTLE_ANCHOR in combatTemplates)
+        assertTrue(TemplateId.BOX_FULL_POPUP in combatTemplates)
+        assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in combatTemplates)
+        assertTrue(TemplateId.NETWORK_ERROR_RETRY_BTN in combatTemplates)
+        assertTrue(TemplateId.DATE_CHANGE_POPUP in combatTemplates)
+
+        val resultsTemplates = AutomationEngine.relevantTemplatesForState(FarmState.POST_QUEST_RESULTS, all)
+        assertFalse("SOLO_PLAY_BTN must be omitted in POST_QUEST_RESULTS", TemplateId.SOLO_PLAY_BTN in resultsTemplates)
+        assertTrue(TemplateId.RESULT_OK_BTN in resultsTemplates)
+        assertTrue(TemplateId.CLEAR_SUMMARY_OK_LEFT in resultsTemplates)
+        assertTrue(TemplateId.MODAL_OK_BTN in resultsTemplates)
+        assertTrue(TemplateId.BOX_FULL_POPUP in resultsTemplates)
+        assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in resultsTemplates)
+        assertTrue(TemplateId.NETWORK_ERROR_RETRY_BTN in resultsTemplates)
+        assertTrue(TemplateId.DATE_CHANGE_POPUP in resultsTemplates)
     }
 }

@@ -28,7 +28,8 @@ enum class StaminaMode(val labelZh: String, val descZh: String) {
 }
 
 enum class RewardSkipSpeed(val intervalMs: Long, val labelZh: String, val descZh: String) {
-    FAST_170MS(170L, "極速結算快轉 (170ms，預設)", "每 170ms 點擊上方安全區跳過開蛋與結算動畫"),
+    TURBO_90MS(90L, "超極速結算快轉 (90ms，預設)", "每 90ms 點擊上方安全區極速跳過開蛋與結算動畫"),
+    FAST_170MS(170L, "極速結算快轉 (170ms)", "每 170ms 點擊上方安全區跳過開蛋與結算動畫"),
     NORMAL_300MS(300L, "穩定結算快轉 (300ms)", "若較慢模擬器漏偵測可改用 300ms 節奏")
 }
 
@@ -37,7 +38,7 @@ data class AppSettings(
     val difficultyRoutingMode: DifficultyRoutingMode = DifficultyRoutingMode.AUTO_SMART,
     val helperSelectionMode: HelperSelectionMode = HelperSelectionMode.SELF_HELPER_FIRST,
     val combatAimingStrategy: CombatAimingStrategy = CombatAimingStrategy.SMART_ALLY_AIM,
-    val rewardSkipSpeed: RewardSkipSpeed = RewardSkipSpeed.FAST_170MS,
+    val rewardSkipSpeed: RewardSkipSpeed = RewardSkipSpeed.TURBO_90MS,
     val turn1OpeningAngleDeg: Int = 55,
     val turn2OpeningAngleDeg: Int = 125,
     val autoUseSS: Boolean = true,
@@ -53,8 +54,8 @@ data class AppSettings(
     val maxRuns: Int = 30,
     val orbsPerClear: Int = 1,
     val matchThreshold: Float = 0.85f,
-    val tapDurationMs: Long = 105L,
-    val dragDurationMs: Long = 480L
+    val tapDurationMs: Long = 75L,
+    val dragDurationMs: Long = 330L
 ) {
     fun sanitized(): AppSettings = copy(
         turn1OpeningAngleDeg = ((turn1OpeningAngleDeg % 360) + 360) % 360,
@@ -65,7 +66,7 @@ data class AppSettings(
         maxRuns = maxRuns.coerceIn(1, 200),
         orbsPerClear = orbsPerClear.coerceIn(1, 2),
         matchThreshold = matchThreshold.coerceIn(0.75f, 0.95f),
-        tapDurationMs = tapDurationMs.coerceIn(75L, 125L),
-        dragDurationMs = dragDurationMs.coerceIn(450L, 550L)
+        tapDurationMs = tapDurationMs.coerceIn(60L, 115L),
+        dragDurationMs = dragDurationMs.coerceIn(280L, 500L)
     )
 }

@@ -180,7 +180,7 @@ object ProfileArchiveManager {
                 ?: CombatAimingStrategy.SMART_ALLY_AIM,
             rewardSkipSpeed = sObj.optString("rewardSkipSpeed")
                 .let { runCatching { RewardSkipSpeed.valueOf(it) }.getOrNull() }
-                ?: RewardSkipSpeed.FAST_170MS,
+                ?: RewardSkipSpeed.TURBO_90MS,
             turn1OpeningAngleDeg = sObj.optInt("turn1OpeningAngleDeg", 55),
             turn2OpeningAngleDeg = sObj.optInt("turn2OpeningAngleDeg", 125),
             autoUseSS = sObj.optBoolean("autoUseSS", true),
@@ -198,8 +198,8 @@ object ProfileArchiveManager {
             maxRuns = sObj.optInt("maxRuns", 30),
             orbsPerClear = sObj.optInt("orbsPerClear", 1),
             matchThreshold = sObj.optDouble("matchThreshold", 0.85).toFloat(),
-            tapDurationMs = sObj.optLong("tapDurationMs", 105L),
-            dragDurationMs = sObj.optLong("dragDurationMs", 410L)
+            tapDurationMs = sObj.optLong("tapDurationMs", 75L),
+            dragDurationMs = sObj.optLong("dragDurationMs", 330L)
         ).sanitized()
 
         val tapPoints = mutableMapOf<TapPointId, NormalizedPoint>()

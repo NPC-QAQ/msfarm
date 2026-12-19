@@ -61,7 +61,7 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         val jitterY = Random.nextInt(-JITTER_PX, JITTER_PX + 1)
         val x = (px.x + jitterX).coerceIn(2, w - 3).toFloat()
         val y = (px.y + jitterY).coerceIn(2, h - 3).toFloat()
-        val safeDuration = durationMs.coerceIn(75L, 125L)
+        val safeDuration = durationMs.coerceIn(60L, 120L)
 
         val path = Path().apply {
             moveTo(x, y)
@@ -114,14 +114,14 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         val sy = p0.y.coerceIn(4, maxSafePxY).toFloat()
         val ex = p1.x.coerceIn(4, w - 5).toFloat()
         val ey = p1.y.coerceIn(4, maxSafePxY).toFloat()
-        val safeDuration = durationMs.coerceIn(450L, 550L)
+        val safeDuration = durationMs.coerceIn(280L, 500L)
 
         // Two-stroke chained gesture (API 26+):
         // Stroke 1 smoothly drags from (sx, sy) -> (ex, ey) with willContinue = true.
-        // Stroke 2 holds the finger stationary at (ex, ey) for AIM_LOCK_HOLD_MS (110ms) before
+        // Stroke 2 holds the finger stationary at (ex, ey) for AIM_LOCK_HOLD_MS (65ms) before
         // releasing so Monster Strike's aim guide arrow locks cleanly on emulators & phones.
         val holdMs = AIM_LOCK_HOLD_MS
-        val dragMs = (safeDuration - holdMs).coerceAtLeast(240L)
+        val dragMs = (safeDuration - holdMs).coerceAtLeast(180L)
         val dragPath = Path().apply {
             moveTo(sx, sy)
             lineTo(ex, ey)
@@ -188,7 +188,7 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
     companion object {
         const val JITTER_PX = 5
         const val MAX_SAFE_COMBAT_Y = 0.80f
-        const val AIM_LOCK_HOLD_MS = 110L
+        const val AIM_LOCK_HOLD_MS = 65L
 
         @Volatile
         var instance: AutoFarmAccessibilityService? = null

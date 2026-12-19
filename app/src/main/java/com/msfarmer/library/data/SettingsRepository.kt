@@ -84,7 +84,7 @@ class SettingsRepository(private val context: Context) {
             ?: StaminaMode.USE_STAMINA_MIN
         val rewardSkip = prefs[Keys.REWARD_SKIP_SPEED]
             ?.let { runCatching { RewardSkipSpeed.valueOf(it) }.getOrNull() }
-            ?: RewardSkipSpeed.FAST_170MS
+            ?: RewardSkipSpeed.TURBO_90MS
 
         return AppSettings(
             libraryViewMode = viewMode,
@@ -107,8 +107,8 @@ class SettingsRepository(private val context: Context) {
             maxRuns = prefs[Keys.MAX_RUNS] ?: 30,
             orbsPerClear = prefs[Keys.ORBS_PER_CLEAR] ?: 1,
             matchThreshold = prefs[Keys.MATCH_THRESHOLD] ?: 0.85f,
-            tapDurationMs = prefs[Keys.TAP_DURATION_MS] ?: 105L,
-            dragDurationMs = prefs[Keys.DRAG_DURATION_MS] ?: 410L
+            tapDurationMs = prefs[Keys.TAP_DURATION_MS] ?: 75L,
+            dragDurationMs = prefs[Keys.DRAG_DURATION_MS] ?: 330L
         ).sanitized()
     }
 

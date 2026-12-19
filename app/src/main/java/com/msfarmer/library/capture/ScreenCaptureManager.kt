@@ -252,7 +252,7 @@ class ScreenCaptureManager(private val context: Context) {
     }
 
     companion object {
-        private const val MIN_DRAIN_INTERVAL_MS = 120L
+        private const val MIN_DRAIN_INTERVAL_MS = 70L
     }
 
     private fun resolveDisplayMetrics(): Triple<Int, Int, Int> {

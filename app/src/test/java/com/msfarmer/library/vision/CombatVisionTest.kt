@@ -197,6 +197,30 @@ class CombatVisionTest {
         assertEquals(1, vision.detectActivePortraitSlot(frame2, previousFrame = frame1, expectedSlotIndex = null))
     }
 
+    @Test
+    fun directAllyVectorHasZeroDeflectionUnlessCardinalNudgeRequested() {
+        val vision = CombatVision()
+        val active = NormalizedPoint(0.10f, 0.40f)
+        val ally = NormalizedPoint(0.70f, 0.40f) // pure horizontal (0°)
+        val direct = vision.computeAimVector(
+            activeUnit = active,
+            targetAlly = ally,
+            screenWidth = 540,
+            screenHeight = 960,
+            applyWallBounceGuard = false
+        )
+        assertEquals("Direct aim must have 0 deg deflection", 0.0, direct.launchAngleDeg, 0.05)
+
+        val (nudgeUx, nudgeUy) = vision.clampUnitLaunchVector(
+            direct.launchUx,
+            direct.launchUy,
+            CombatVision.STALLED_NUDGE_CARDINAL_DEG
+        )
+        var nudgeDeg = kotlin.math.atan2(-nudgeUy, nudgeUx) * 180.0 / Math.PI
+        if (nudgeDeg < 0.0) nudgeDeg += 360.0
+        assertEquals("Stalled cardinal nudge must tilt by 2.5 deg", 2.5, nudgeDeg, 0.1)
+    }
+
     private fun drawCircle(img: RgbImage, cx: Int, cy: Int, r: Int, color: Int) {
         val r2 = r * r
         for (y in (cy - r)..(cy + r)) {

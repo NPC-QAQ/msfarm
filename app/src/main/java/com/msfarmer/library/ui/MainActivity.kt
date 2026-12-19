@@ -707,22 +707,22 @@ private fun EfficiencySettingsScreen(
                     valueRange = 0.75f..0.95f
                 )
 
-                Text("點擊按壓時間：${settings.tapDurationMs} ms (85..125)", fontSize = 13.sp)
+                Text("點擊按壓時間：${settings.tapDurationMs} ms (60..115)", fontSize = 13.sp)
                 Slider(
                     value = settings.tapDurationMs.toFloat(),
                     onValueChange = { v ->
                         scope.launch { runtime.settingsRepository.updateSettings { it.copy(tapDurationMs = v.roundToInt().toLong()) } }
                     },
-                    valueRange = 85f..125f
+                    valueRange = 60f..115f
                 )
 
-                Text("彈射拖曳時間：${settings.dragDurationMs} ms (340..480)", fontSize = 13.sp)
+                Text("彈射拖曳時間：${settings.dragDurationMs} ms (280..500)", fontSize = 13.sp)
                 Slider(
                     value = settings.dragDurationMs.toFloat(),
                     onValueChange = { v ->
                         scope.launch { runtime.settingsRepository.updateSettings { it.copy(dragDurationMs = v.roundToInt().toLong()) } }
                     },
-                    valueRange = 340f..480f
+                    valueRange = 280f..500f
                 )
             }
         }
