@@ -119,7 +119,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "pauseOnBoxFull": True,
     "autoRetryNetwork": True,
     "dateResetGuard": True,
-    "maxRuns": 30,
+    "maxRuns": 0,
     "orbsPerClear": 1,
     "matchThreshold": 0.85,
     "tapDurationMs": 105,

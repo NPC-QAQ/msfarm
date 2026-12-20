@@ -45,7 +45,7 @@ When the user says **"start watching"**:
 
 ## Template IDs & Profile Schema Reference
 
-- **Required Core Templates (7):** `LIBRARY_HEADER`, `SOLO_PLAY_BTN`, `HELPER_SCREEN_HEADER`, `START_QUEST_BTN`, `TURN_INDICATOR`, `RESULT_OK_BTN`, `GIVE_UP_BTN`
+- **Required Core Templates (6):** `LIBRARY_HEADER`, `SOLO_PLAY_BTN`, `HELPER_SCREEN_HEADER`, `START_QUEST_BTN`, `TURN_INDICATOR`, `RESULT_OK_BTN`
 - **Efficiency Boosters (6):** `CLEARED_STAMP`, `SELF_HELPER_TAB`, `SS_READY_BADGE`, `STAR5_RESTRICTION_BADGE`, `BATTLE_MENU_BTN`, `RETIRE_QUEST_BTN`
 - **Safety Guardrails (6):** `LOW_STAMINA_POPUP`, `USE_STAMINA_MIN_BTN`, `BOX_FULL_POPUP`, `INSUFFICIENT_POINTS_POPUP`, `FRIEND_REQUEST_CANCEL_BTN`, `NETWORK_ERROR_RETRY_BTN`
 - **Auxiliary (7):** `CONFIRM_YES_BTN`, `BACK_TO_LIST_BTN`, `DATE_CHANGE_POPUP`, `NO_QUESTS_LEFT`, `CONTINUE_POPUP`, `CLEAR_BANNER`, `DIFFICULTY_BTN`, `DIFFICULTY_DETAIL_BTN`
@@ -59,6 +59,13 @@ When the user says **"collect 5 runs"** (or **8 / 10 runs**):
 4. Visually inspect the worst `4P`, `FALLBACK`, and `live_snaps/anomaly_*.png` images.
 5. Promote any new failure/popup frames from `raw_anomalies/` or `live_snaps/` into `test_fixtures/` so future offline `VisionReplayHarnessTest` runs permanently guard against those regressions.
 6. Summarize concrete findings (top latency bottlenecks + aiming failure causes) before proposing code changes.
+
+## Always Deploy Latest APK to All Emulators Rule
+- After EVERY verified code, asset, or template update to this project, you MUST build the latest debug APK and deploy it (plus `debug_out/auto_calibrated_profile.zip`) to **all** currently connected ADB emulators via:
+  ```bash
+  python tools/adb_dev_loop.py --all deploy
+  ```
+- Print the final per-emulator deployment verification table (serial, screen size, install status, Overlay & Accessibility status).
 
 ## GitHub Sync Rule
 - After every verified code/template update to this project, commit the changes with a clear message and push to `https://github.com/NPC-QAQ/msfarm.git` (`origin`).

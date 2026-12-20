@@ -32,7 +32,7 @@ data class AppSettings(
     val pauseOnBoxFull: Boolean = true,
     val autoRetryNetwork: Boolean = true,
     val dateResetGuard: Boolean = true,
-    val maxRuns: Int = 30,
+    val maxRuns: Int = 0, // 0 = unlimited runs
     val orbsPerClear: Int = 1,
     val matchThreshold: Float = 0.85f,
     val tapDurationMs: Long = 75L,
@@ -41,7 +41,7 @@ data class AppSettings(
     fun sanitized(): AppSettings = copy(
         maxTurnsPerQuest = maxTurnsPerQuest.coerceIn(6, 50),
         maxSecondsPerQuest = maxSecondsPerQuest.coerceIn(60, 900),
-        maxRuns = maxRuns.coerceIn(1, 200),
+        maxRuns = maxRuns.coerceIn(0, 200),
         orbsPerClear = orbsPerClear.coerceIn(1, 2),
         matchThreshold = matchThreshold.coerceIn(0.75f, 0.95f),
         tapDurationMs = tapDurationMs.coerceIn(60L, 115L),

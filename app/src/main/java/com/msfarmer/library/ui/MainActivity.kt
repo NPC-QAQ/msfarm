@@ -247,8 +247,9 @@ private fun MainAppScaffold(
                 title = {
                     Column {
                         Text("怪物彈珠 追憶書庫高效率農珠", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        val runProgress = if (snapshot.maxRuns > 0) "${snapshot.completedRuns}/${snapshot.maxRuns}" else "${snapshot.completedRuns} 場"
                         Text(
-                            "狀態：${snapshot.state.labelZh} | 完成 ${snapshot.completedRuns}/${snapshot.maxRuns} | ${snapshot.orbsPerHour.toInt()} 珠/時",
+                            "狀態：${snapshot.state.labelZh} | 完成 $runProgress | ${snapshot.orbsPerHour.toInt()} 珠/時",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -583,13 +584,14 @@ private fun EfficiencySettingsScreen(
                     }
                 }
 
-                Text("最大執行場次：${settings.maxRuns} 場", fontSize = 13.sp)
+                val maxRunsLabel = if (settings.maxRuns == 0) "無上限（預設）" else "${settings.maxRuns} 場"
+                Text("最大執行場次：$maxRunsLabel（0 = 無上限）", fontSize = 13.sp)
                 Slider(
                     value = settings.maxRuns.toFloat(),
                     onValueChange = { v ->
                         scope.launch { runtime.settingsRepository.updateSettings { it.copy(maxRuns = v.roundToInt()) } }
                     },
-                    valueRange = 1f..200f
+                    valueRange = 0f..200f
                 )
 
                 Text("模板比對門檻：${"%.2f".format(settings.matchThreshold)}", fontSize = 13.sp)

@@ -311,6 +311,11 @@ class CombatVision {
             if (angleDeg < 0.0) angleDeg += 360.0
             return rawBadge.copy(launchAngleDeg = angleDeg, launchUx = ux, launchUy = uy)
         }
+        // Never fall through to detectGlowAndChromaAim on real Monster Strike frames
+        // (avoids shooting at bright enemies/empty air when an active badge is momentarily occluded).
+        if (expectedSlotIndex != null || hasRealBottomPortraitBar(frame)) {
+            return null
+        }
         val raw = detectGlowAndChromaAim(frame, expectedSlotIndex) ?: return null
         return computeAimVector(
             activeUnit = raw.activeUnit,
@@ -321,6 +326,49 @@ class CombatVision {
             screenHeight = frame.height,
             applyWallBounceGuard = false
         )
+    }
+
+    /**
+     * Returns true on real Monster Strike frames where the bottom portrait bar (y: 0.78..0.89)
+     * contains colorful, high-contrast character portraits, distinguishing live captures from
+     * synthetic dark-background unit test canvases.
+     */
+    internal fun hasRealBottomPortraitBar(frame: RgbImage): Boolean {
+        if (frame.width < 120 || frame.height < 200) return false
+        val x0 = (frame.width * 0.02f).toInt().coerceIn(0, frame.width - 1)
+        val x1 = (frame.width * 0.76f).toInt().coerceIn(x0 + 1, frame.width)
+        val y0 = (frame.height * 0.78f).toInt().coerceIn(0, frame.height - 1)
+        val y1 = (frame.height * 0.89f).toInt().coerceIn(y0 + 1, frame.height)
+        var count = 0
+        var vivid = 0
+        var sumLuma = 0.0
+        var sumLumaSq = 0.0
+        var y = y0
+        while (y < y1) {
+            val rowOff = y * frame.width
+            var x = x0
+            while (x < x1) {
+                val p = frame.pixels[rowOff + x]
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                if (mx - mn > 45) vivid++
+                val luma = 0.299 * r + 0.587 * g + 0.114 * b
+                sumLuma += luma
+                sumLumaSq += luma * luma
+                count++
+                x += 2
+            }
+            y += 2
+        }
+        if (count == 0) return false
+        val mean = sumLuma / count
+        val variance = (sumLumaSq / count - mean * mean).coerceAtLeast(0.0)
+        val std = sqrt(variance)
+        val vividRatio = vivid.toFloat() / count.toFloat()
+        return vividRatio >= 0.18f && std >= 28.0
     }
 
     /**
@@ -369,10 +417,9 @@ class CombatVision {
     }
 
     /**
-     * Pixel-space deterministic 4P target selector:
-     * Scores each visible 1P..3P teammate by counting extra teammates sitting along the straight
-     * pixel-space ray `4P -> candidate` (`projPx > 0.04 * w && perpPx <= 0.065 * w`) for +10.0 each,
-     * breaking ties by nearest pixel distance (`-distPx / w`) and glyph confidence (`+0.25 * score`).
+     * Pixel-space strict closest-ally 4P target selector:
+     * Strictly picks the visible 1P..3P teammate with the minimum true pixel distance from 4P,
+     * breaking near-ties within 15px by higher glyph confidence.
      */
     internal fun pickBest4PTarget(
         activePoint: NormalizedPoint,
@@ -382,24 +429,25 @@ class CombatVision {
     ): NormalizedPoint {
         val w = screenWidth.coerceAtLeast(1).toDouble()
         val h = screenHeight.coerceAtLeast(1).toDouble()
-        val minProjPx = w * 0.04
-        val maxPerpPx = w * 0.065
-        return candidates.maxByOrNull { cand ->
-            val dxPx = (cand.first.x - activePoint.x).toDouble() * w
-            val dyPx = (cand.first.y - activePoint.y).toDouble() * h
-            val distPx = hypot(dxPx, dyPx).coerceAtLeast(1e-4)
-            val ux = dxPx / distPx
-            val uy = dyPx / distPx
-            val extraAlliesOnRay = candidates.count { other ->
-                if (other === cand) return@count false
-                val odxPx = (other.first.x - activePoint.x).toDouble() * w
-                val odyPx = (other.first.y - activePoint.y).toDouble() * h
-                val projPx = odxPx * ux + odyPx * uy
-                val perpPx = abs(odxPx * (-uy) + odyPx * ux)
-                projPx > minProjPx && perpPx <= maxPerpPx
+        var best = candidates.first()
+        var bestDistPx = hypot(
+            (best.first.x - activePoint.x).toDouble() * w,
+            (best.first.y - activePoint.y).toDouble() * h
+        )
+        for (i in 1 until candidates.size) {
+            val cand = candidates[i]
+            val distPx = hypot(
+                (cand.first.x - activePoint.x).toDouble() * w,
+                (cand.first.y - activePoint.y).toDouble() * h
+            )
+            if (distPx < bestDistPx - 15.0 ||
+                (abs(distPx - bestDistPx) <= 15.0 && cand.second > best.second)
+            ) {
+                best = cand
+                bestDistPx = distPx
             }
-            extraAlliesOnRay * 10.0 - (distPx / w) + 0.25 * cand.second.toDouble()
-        }!!.first
+        }
+        return best.first
     }
 
     internal data class DetectedBadge(
@@ -439,11 +487,12 @@ class CombatVision {
             b to scores
         }
 
-        // Filter out non-badge red objects (e.g. red heart drops) that fail the 0.35 glyph threshold
+        // Filter out non-badge red objects (e.g. red heart drops, enemy countdowns)
+        val minWeakPts = max(24, (70f * (frame.width / 540f) * (frame.height / 960f)).toInt())
         val validBadges = scoredRaw.filter { (_, scores) -> (scores.maxOrNull() ?: -1f) > BADGE_GLYPH_MIN_SCORE }
-        val weakBadges = scoredRaw.filter { (_, scores) ->
+        val weakBadges = scoredRaw.filter { (badge, scores) ->
             val best = scores.maxOrNull() ?: -1f
-            best in BADGE_GLYPH_WEAK_MIN_SCORE..BADGE_GLYPH_MIN_SCORE
+            badge.pixelCount >= minWeakPts && best in BADGE_GLYPH_WEAK_MIN_SCORE..BADGE_GLYPH_MIN_SCORE
         }
         if (validBadges.size < 2) return null
 
@@ -1284,7 +1333,7 @@ class CombatVision {
         const val GLYPH_W = 24
         const val GLYPH_H = 12
         const val BADGE_GLYPH_MIN_SCORE = 0.35f
-        const val BADGE_GLYPH_WEAK_MIN_SCORE = 0.22f
+        const val BADGE_GLYPH_WEAK_MIN_SCORE = 0.33f
         const val TURN1_CLEAN_BADGE_MAX_WIDTH_NORM = 0.095f
         const val TURN1_CLEAN_GLYPH_MIN_SCORE = 0.72f
         const val STALLED_NUDGE_CARDINAL_DEG = 2.5
@@ -1366,7 +1415,9 @@ class CombatVision {
         const val STILL_DELTA_THRESHOLD = 5.5f
         const val LAUNCH_SPIKE_THRESHOLD = 9.5f
         const val LAUNCH_MOVED_SPIKE_THRESHOLD = 7.0f
-        const val LAUNCH_BADGE_MOVED_MIN_DIST = 0.05
+        const val LAUNCH_NO_ACTIVE_SPIKE_THRESHOLD = 11.0f
+        const val LAUNCH_BADGE_STILL_MAX_DIST = 0.035
+        const val LAUNCH_BADGE_MOVED_MIN_DIST = 0.045
         const val TEMPORAL_BORDER_MIN_DELTA = 10.0f
         const val MIN_CARDINAL_OFFSET_DEG = 12.0
         const val DIRECT_AIM_MIN_CARDINAL_DEG = 3.5

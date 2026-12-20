@@ -137,7 +137,8 @@ class AutomationEngine(
         sessionStartedAtMs = now
         resetTransientFlags()
         frameDiffDetector.reset()
-        transitionTo(FarmState.LIBRARY_LIST, "開始高效率追憶書庫農珠（目標 ${settings.maxRuns} 場）")
+        val goalText = if (settings.maxRuns > 0) "目標 ${settings.maxRuns} 場" else "無上限模式"
+        transitionTo(FarmState.LIBRARY_LIST, "開始高效率追憶書庫農珠（$goalText）")
         publishSnapshot(isRunning = true, isPaused = false, reason = "運作中")
 
         loopJob = scope.launch {
@@ -384,7 +385,7 @@ class AutomationEngine(
         frameDiff: Float,
         now: Long
     ) {
-        if (completedRuns >= settings.maxRuns) {
+        if (settings.maxRuns > 0 && completedRuns >= settings.maxRuns) {
             stopWithAlert("農珠目標達成", "已完成 $completedRuns/${settings.maxRuns} 場（預估獲得 $estimatedOrbs 顆寶珠）")
             return
         }
@@ -932,17 +933,18 @@ class AutomationEngine(
 
         var shotFrame = frame
         var shotDecision = selectCombatShotDetailed(shotFrame, settings, expectedSlotIndex = activeSlotIdx)
-        // If SMART_ALLY_AIM temporarily missed the active slot's badge (e.g. boss sprite overlap),
-        // wait 1 extra poll (180ms) and re-sample once before falling back.
-        if (shotDecision.aimResult == null &&
-            consecutiveLowDiffShots < CYCLE_FALLBACK_LOW_DIFF_LIMIT
+        // If SMART_ALLY_AIM temporarily missed the active slot's badge (e.g. boss sprite or spark overlap),
+        // wait up to 2 extra polls (200ms each) and re-sample before falling back.
+        var resampleAttempt = 0
+        while (shotDecision.aimResult == null &&
+            consecutiveLowDiffShots < CYCLE_FALLBACK_LOW_DIFF_LIMIT &&
+            resampleAttempt < AIM_RESAMPLE_MAX_ATTEMPTS
         ) {
-            sleeper(COMBAT_POLL_MS)
-            val resampled = frameProvider()
-            if (resampled != null) {
-                shotFrame = resampled
-                shotDecision = selectCombatShotDetailed(shotFrame, settings, expectedSlotIndex = activeSlotIdx)
-            }
+            resampleAttempt++
+            sleeper(AIM_RESAMPLE_DELAY_MS)
+            val resampled = frameProvider() ?: break
+            shotFrame = resampled
+            shotDecision = selectCombatShotDetailed(shotFrame, settings, expectedSlotIndex = activeSlotIdx)
         }
         val drag = shotDecision.drag
         val preShotActivePos = shotDecision.aimResult?.activeUnit
@@ -979,9 +981,11 @@ class AutomationEngine(
         lastActionAtMs = now
 
         // Early-exit Post-Shot Launch Verification: up to 3 samples at 220ms (660ms max).
-        // Confirm launch ONLY when:
-        //   1) maxSpike >= LAUNCH_SPIKE_THRESHOLD (9.5f), OR
-        //   2) maxSpike >= LAUNCH_MOVED_SPIKE_THRESHOLD (7.0f) AND active unit badge disappeared or moved >= 0.05.
+        // Anti-desync guardrail:
+        //   - When preShotActivePos != null: if active unit's badge is still at the exact same spot
+        //     (< 0.035), NEVER advance expectedSlot even if enemy/background effects spike >= 9.5f.
+        //     Confirm launch only when the active badge disappears or moves >= 0.045 with spike >= 7.0f.
+        //   - When preShotActivePos == null: require spike >= 11.0f.
         var maxSpike = 0f
         var prevSampled = shotFrame
         var launched = false
@@ -993,20 +997,28 @@ class AutomationEngine(
             if (dFromStart > maxSpike) maxSpike = dFromStart
             if (dFromPrev > maxSpike) maxSpike = dFromPrev
             prevSampled = postFrame
-            if (maxSpike >= CombatVision.LAUNCH_SPIKE_THRESHOLD) {
-                launched = true
-                break
-            }
-            if (maxSpike >= CombatVision.LAUNCH_MOVED_SPIKE_THRESHOLD && preShotActivePos != null) {
+            if (preShotActivePos != null) {
                 val postSlotPos = combatVision.locateSlotBallPosition(postFrame, preShotSlot)
-                val movedOrGone = postSlotPos == null || kotlin.math.hypot(
-                    (postSlotPos.x - preShotActivePos.x).toDouble(),
-                    (postSlotPos.y - preShotActivePos.y).toDouble()
-                ) >= CombatVision.LAUNCH_BADGE_MOVED_MIN_DIST
-                if (movedOrGone) {
+                val movedDist = if (postSlotPos != null) {
+                    kotlin.math.hypot(
+                        (postSlotPos.x - preShotActivePos.x).toDouble(),
+                        (postSlotPos.y - preShotActivePos.y).toDouble()
+                    )
+                } else {
+                    Double.POSITIVE_INFINITY
+                }
+                if (movedDist < CombatVision.LAUNCH_BADGE_STILL_MAX_DIST) {
+                    continue
+                }
+                if (movedDist >= CombatVision.LAUNCH_BADGE_MOVED_MIN_DIST &&
+                    maxSpike >= CombatVision.LAUNCH_MOVED_SPIKE_THRESHOLD
+                ) {
                     launched = true
                     break
                 }
+            } else if (maxSpike >= CombatVision.LAUNCH_NO_ACTIVE_SPIKE_THRESHOLD) {
+                launched = true
+                break
             }
         }
 
@@ -1113,40 +1125,49 @@ class AutomationEngine(
                 pullHeightFraction = pullHeightFrac
             )
         } else {
-            // Aim from arena center toward the mean of detected visible allies instead of blindly firing into a wall
+            // Never aim at the empty-air midpoint between scattered allies.
+            // Prefer 4P (on 1P..3P's turn) or the single visible ally closest to arena center;
+            // fall back to CYCLE_ANGLES_DEG only when < 2 allies are visible.
+            val arenaCenter = NormalizedPoint(startX, startY)
             val visibleAllies = combatVision.detectVisibleAllyCenters(frame)
-            if (visibleAllies.isNotEmpty()) {
-                val meanX = (visibleAllies.sumOf { it.x.toDouble() } / visibleAllies.size).toFloat()
-                val meanY = (visibleAllies.sumOf { it.y.toDouble() } / visibleAllies.size).toFloat()
-                val arenaCenter = NormalizedPoint(startX, startY)
-                val meanTarget = NormalizedPoint(meanX, meanY)
-                if (kotlin.math.hypot((meanX - startX).toDouble(), (meanY - startY).toDouble()) >= 0.05) {
-                    val centerAim = combatVision.computeAimVector(
-                        activeUnit = arenaCenter,
-                        targetAlly = meanTarget,
-                        screenWidth = frame.width,
-                        screenHeight = frame.height,
-                        applyWallBounceGuard = false
-                    )
-                    combatVision.buildSafeSlingshotForUnitVector(
-                        ux = centerAim.launchUx,
-                        uy = centerAim.launchUy,
-                        screenWidth = frame.width,
-                        screenHeight = frame.height,
-                        startX = startX,
-                        startY = startY,
-                        pullHeightFraction = pullHeightFrac
-                    )
-                } else {
-                    combatVision.buildSafeSlingshotForLaunchAngle(
-                        launchAngleDeg = nextCycleAngle(),
-                        startX = startX,
-                        startY = startY,
-                        pullDistance = pullHeightFrac,
-                        screenWidth = frame.width,
-                        screenHeight = frame.height
-                    )
-                }
+            val slot4Pos = if (expectedSlotIndex in 0..2) combatVision.locateSlotBallPosition(frame, 3) else null
+            val fallbackTarget: NormalizedPoint? = when {
+                slot4Pos != null && kotlin.math.hypot(
+                    (slot4Pos.x - startX).toDouble(),
+                    (slot4Pos.y - startY).toDouble()
+                ) >= 0.05 -> slot4Pos
+                visibleAllies.size >= 2 -> visibleAllies
+                    .filter {
+                        kotlin.math.hypot(
+                            (it.x - startX).toDouble(),
+                            (it.y - startY).toDouble()
+                        ) >= 0.05
+                    }
+                    .minByOrNull {
+                        kotlin.math.hypot(
+                            (it.x - startX).toDouble() * frame.width,
+                            (it.y - startY).toDouble() * frame.height
+                        )
+                    }
+                else -> null
+            }
+            if (fallbackTarget != null) {
+                val centerAim = combatVision.computeAimVector(
+                    activeUnit = arenaCenter,
+                    targetAlly = fallbackTarget,
+                    screenWidth = frame.width,
+                    screenHeight = frame.height,
+                    applyWallBounceGuard = false
+                )
+                combatVision.buildSafeSlingshotForUnitVector(
+                    ux = centerAim.launchUx,
+                    uy = centerAim.launchUy,
+                    screenWidth = frame.width,
+                    screenHeight = frame.height,
+                    startX = startX,
+                    startY = startY,
+                    pullHeightFraction = pullHeightFrac
+                )
             } else {
                 combatVision.buildSafeSlingshotForLaunchAngle(
                     launchAngleDeg = nextCycleAngle(),
@@ -1415,10 +1436,11 @@ class AutomationEngine(
 
         publishTelemetry(now)
 
-        if (completedRuns >= settings.maxRuns) {
+        if (settings.maxRuns > 0 && completedRuns >= settings.maxRuns) {
             stopWithAlert("農珠目標達成", "已完成 $completedRuns/${settings.maxRuns} 場（預估獲得 $estimatedOrbs 顆寶珠）")
         } else {
-            transitionTo(FarmState.LIBRARY_LIST, "返回追憶書庫列表 ($completedRuns/${settings.maxRuns})")
+            val progressText = if (settings.maxRuns > 0) "$completedRuns/${settings.maxRuns}" else "累計 $completedRuns 場"
+            transitionTo(FarmState.LIBRARY_LIST, "返回追憶書庫列表 ($progressText)")
         }
     }
 
@@ -1565,6 +1587,8 @@ class AutomationEngine(
         const val MISSING_ANCHOR_HANDOFF_FRAMES = 2
         const val MIN_LAUNCH_SETTLE_MS = 1150L
         const val POST_LAUNCH_SETTLE_WAIT_MS = 1150L
+        const val AIM_RESAMPLE_MAX_ATTEMPTS = 2
+        const val AIM_RESAMPLE_DELAY_MS = 200L
         const val POST_SHOT_VERIFY_STEP_MS = 220L // up to 3 samples (660ms max) with early-exit on motion spike
         const val POST_SHOT_VERIFY_MAX_SAMPLES = 3
         const val CYCLE_FALLBACK_LOW_DIFF_LIMIT = 3

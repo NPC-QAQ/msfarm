@@ -343,6 +343,22 @@ class VisionReplayHarnessTest {
                                 }
                             }
                         }
+                        // Simulate occluded 1P badge on real frame: computeAllyAim must return null
+                        // instead of falling through to detectGlowAndChromaAim!
+                        val occludedPixels = rawFrame.pixels.copyOf()
+                        for (oy in 305..360) {
+                            val rowOff = oy * rawFrame.width
+                            for (ox in 15..75) {
+                                occludedPixels[rowOff + ox] = 0xFF282C34.toInt()
+                            }
+                        }
+                        val occludedFrame = RgbImage(rawFrame.width, rawFrame.height, occludedPixels)
+                        val occludedAim = combatVision.computeAllyAim(occludedFrame, expectedSlotIndex = 0)
+                        if (occludedAim != null) {
+                            failures.add(
+                                "$fileName occluded 1P badge must return null (no glow fallback), got $occludedAim"
+                            )
+                        }
                     }
                     if (fileName == "09_in_combat_idle_t1.png") {
                         // Verify 4th's badge trims halo sparkles cleanly (score >= 0.70 vs DEFAULT_BADGE_GLYPHS[3])

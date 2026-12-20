@@ -222,10 +222,10 @@ class CombatVisionTest {
     }
 
     @Test
-    fun fourPPixelSpaceCollinearityRayScoringWorksOn9x16And9x20() {
+    fun fourPPixelSpaceStrictlyPicksClosestTeammateEvenWhenDistantAlliesAreCollinear() {
         val vision = CombatVision()
-        // 4P at (0.75, 0.65); two allies collinear on a steep up-left ray: (0.55, 0.45) and (0.35, 0.25);
-        // one closer off-ray ally at (0.70, 0.55). Pixel-space ray scoring must pick the collinear pair!
+        // 4P at (0.75, 0.65); two distant allies collinear on an up-left ray: (0.55, 0.45) and (0.35, 0.25);
+        // one closer off-ray ally at (0.70, 0.55). Strict closest-ally mode MUST pick offRayCloser!
         val active4P = NormalizedPoint(0.75f, 0.65f)
         val rayNear = NormalizedPoint(0.55f, 0.45f)
         val rayFar = NormalizedPoint(0.35f, 0.25f)
@@ -233,15 +233,43 @@ class CombatVisionTest {
         val candidates = listOf(
             rayNear to 0.90f,
             rayFar to 0.88f,
-            offRayCloser to 0.95f
+            offRayCloser to 0.85f
         )
         for ((w, h) in listOf(540 to 960, 1080 to 2400)) {
             val chosen = vision.pickBest4PTarget(active4P, candidates, w, h)
-            assertTrue(
-                "On ${w}x${h} expected collinear ray ally ($rayNear or $rayFar), got $chosen",
-                chosen == rayNear || chosen == rayFar
+            assertEquals(
+                "On ${w}x${h} expected strictly closest ally ($offRayCloser), got $chosen",
+                offRayCloser,
+                chosen
             )
         }
+
+        // Near-tie within 15px breaks tie by higher glyph confidence
+        val tieA = NormalizedPoint(0.60f, 0.55f)
+        val tieB = NormalizedPoint(0.605f, 0.555f)
+        val chosenTie = vision.pickBest4PTarget(active4P, listOf(tieA to 0.72f, tieB to 0.94f), 540, 960)
+        assertEquals(tieB, chosenTie)
+    }
+
+    @Test
+    fun realFrameWithPortraitBarReturnsNullInsteadOfGlowFallbackWhenActiveBadgeMissing() {
+        val vision = CombatVision()
+        val w = 360
+        val h = 640
+        val frame = RgbImage(w, h, IntArray(w * h) { argb(35, 38, 42) })
+        // Paint colorful high-contrast bottom portrait bar (y: 0.78..0.89) like real Monster Strike
+        for (y in (h * 0.78f).toInt() until (h * 0.89f).toInt()) {
+            for (x in (w * 0.02f).toInt() until (w * 0.76f).toInt()) {
+                frame.pixels[y * w + x] = if (((x / 4) + (y / 4)) % 2 == 0) argb(240, 160, 25) else argb(30, 70, 210)
+            }
+        }
+        // Draw bright glowing object + vivid object on playfield (would trigger detectGlowAndChromaAim if allowed)
+        drawCircle(frame, 108, 416, 16, argb(255, 250, 120))
+        drawCircle(frame, 259, 205, 16, argb(215, 45, 30))
+
+        assertTrue("Bottom portrait bar should be recognized as real game frame", vision.hasRealBottomPortraitBar(frame))
+        assertEquals(null, vision.computeAllyAim(frame, expectedSlotIndex = 0))
+        assertEquals(null, vision.computeAllyAim(frame, expectedSlotIndex = null))
     }
 
     @Test

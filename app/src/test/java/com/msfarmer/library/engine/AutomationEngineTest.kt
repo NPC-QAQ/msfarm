@@ -279,7 +279,10 @@ class AutomationEngineTest {
             addLast(solidPlayfieldFrame(120, 120, 120))
             // Tick 4: still #2 (delta=0) -> still=2 -> FIRES!
             addLast(solidPlayfieldFrame(120, 120, 120))
-            // Post-shot verification sample 1 & 2: motion spike (delta=60 >= 12.0) -> shot confirmed!
+            // 2 resample frames before fallback shot
+            addLast(solidPlayfieldFrame(120, 120, 120))
+            addLast(solidPlayfieldFrame(120, 120, 120))
+            // Post-shot verification sample 1 & 2: motion spike (delta=60 >= 11.0) -> shot confirmed!
             addLast(solidPlayfieldFrame(180, 180, 180))
             addLast(solidPlayfieldFrame(200, 200, 200))
         }
@@ -437,7 +440,8 @@ class AutomationEngineTest {
             addLast(solidPlayfieldFrame(50, 50, 50)) // baseline
             addLast(solidPlayfieldFrame(50, 50, 50)) // still #1
             addLast(solidPlayfieldFrame(50, 50, 50)) // still #2 -> fires!
-            addLast(solidPlayfieldFrame(50, 50, 50)) // resample frame before fallback shot
+            addLast(solidPlayfieldFrame(50, 50, 50)) // resample frame #1 before fallback shot
+            addLast(solidPlayfieldFrame(50, 50, 50)) // resample frame #2 before fallback shot
             addLast(solidPlayfieldFrame(210, 210, 210)) // post-shot sample #1 -> immediate spike!
             addLast(solidPlayfieldFrame(210, 210, 210)) // unused if early-exit works
         }
@@ -527,5 +531,112 @@ class AutomationEngineTest {
         engine.runSingleTick()
         assertEquals(1, dispatcher.taps.size)
         assertEquals(NormalizedPoint(0.50f, 0.47f), dispatcher.taps.last())
+    }
+
+    @Test
+    fun unlimitedMaxRunsZeroDoesNotStopAfterThirtyClears() = runTest {
+        val (engine, _, matches) = buildHarness(settings = AppSettings(maxRuns = 0), stepMs = 300L)
+        val completedField = AutomationEngine::class.java.getDeclaredField("completedRuns").apply { isAccessible = true }
+        val enteredField = AutomationEngine::class.java.getDeclaredField("currentRunEnteredCombat").apply { isAccessible = true }
+        completedField.setInt(engine, 35)
+        enteredField.setBoolean(engine, true)
+        setState(engine, FarmState.POST_QUEST_RESULTS)
+
+        matches().clear()
+        matches() += matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f)
+        engine.runSingleTick()
+
+        assertEquals(36, engine.snapshot.value.completedRuns)
+        assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
+
+        // Running another LIBRARY_LIST tick must also continue instead of stopping at 30
+        engine.runSingleTick()
+        assertEquals(FarmState.SELECT_DIFFICULTY, engine.snapshot.value.state)
+    }
+
+    @Test
+    fun postShotVerificationBlocksTurnAdvanceWhenActiveBadgeDidNotMoveDespiteMotionSpike() = runTest {
+        val dispatcher = FakeDispatcher()
+        val logRepo = LogRepository()
+        val shotBase = buildFourUnitFormationFrame(bgGray = 45)
+        // Post-shot frame has a huge background spike (+70 luma) while all 4 badges remain stationary!
+        val enemySpikeUnmoved = buildFourUnitFormationFrame(bgGray = 115)
+        val frames = ArrayDeque<RgbImage>().apply {
+            addLast(shotBase) // baseline
+            addLast(shotBase) // still #1
+            addLast(shotBase) // still #2 -> fires SMART shot with preShotActivePos locked on 1P!
+            addLast(enemySpikeUnmoved) // sample #1: big spike, but 1P did NOT move
+            addLast(enemySpikeUnmoved) // sample #2: still did NOT move
+            addLast(enemySpikeUnmoved) // sample #3: still did NOT move
+        }
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { if (frames.isNotEmpty()) frames.removeFirst() else enemySpikeUnmoved },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> mapOf(matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)) },
+            logRepository = logRepo,
+            clockMs = {
+                nowMs += 200L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(7)
+        )
+        setState(engine, FarmState.IN_COMBAT)
+
+        engine.runSingleTick()
+        engine.runSingleTick()
+        engine.runSingleTick()
+
+        assertEquals(1, dispatcher.slingshots.size)
+        assertEquals("Turn count must NOT advance when active badge stayed stationary", 0, engine.snapshot.value.currentTurnCount)
+        assertEquals("expectedSlot must NOT desync when active badge stayed stationary", 1, engine.currentExpectedSlot())
+    }
+
+    private fun buildFourUnitFormationFrame(bgGray: Int): RgbImage {
+        val w = 540
+        val h = 960
+        val bg = (0xFF shl 24) or (bgGray shl 16) or (bgGray shl 8) or bgGray
+        val pixels = IntArray(w * h) { bg }
+        val cv = com.msfarmer.library.vision.CombatVision()
+        val red = (0xFF shl 24) or (225 shl 16) or (25 shl 8) or 25
+        val white = (0xFF shl 24) or (250 shl 16) or (250 shl 8) or 250
+        val centersX = listOf(0.20f, 0.40f, 0.60f, 0.80f)
+        val badgeTopY = (h * 0.62f).toInt()
+        val bw = 48
+        val bh = 18
+        for (slot in 0 until 4) {
+            val glyph = cv.defaultBadgeGlyph(slot)
+            val x0 = (w * centersX[slot]).toInt() - bw / 2
+            // White outline backing behind the 24x12 red glyph
+            for (y in (badgeTopY - 2)..(badgeTopY + bh + 1)) {
+                for (x in (x0 - 2)..(x0 + bw + 1)) {
+                    if (x in 0 until w && y in 0 until h) {
+                        pixels[y * w + x] = white
+                    }
+                }
+            }
+            for (gy in 0 until com.msfarmer.library.vision.CombatVision.GLYPH_H) {
+                val sy0 = badgeTopY + (gy * bh) / com.msfarmer.library.vision.CombatVision.GLYPH_H
+                val sy1 = badgeTopY + ((gy + 1) * bh) / com.msfarmer.library.vision.CombatVision.GLYPH_H
+                for (gx in 0 until com.msfarmer.library.vision.CombatVision.GLYPH_W) {
+                    if (glyph[gy * com.msfarmer.library.vision.CombatVision.GLYPH_W + gx] > 0.5f) {
+                        val sx0 = x0 + (gx * bw) / com.msfarmer.library.vision.CombatVision.GLYPH_W
+                        val sx1 = x0 + ((gx + 1) * bw) / com.msfarmer.library.vision.CombatVision.GLYPH_W
+                        for (sy in sy0 until sy1.coerceAtLeast(sy0 + 1)) {
+                            for (sx in sx0 until sx1.coerceAtLeast(sx0 + 1)) {
+                                if (sx in 0 until w && sy in 0 until h) {
+                                    pixels[sy * w + sx] = red
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return RgbImage(w, h, pixels)
     }
 }

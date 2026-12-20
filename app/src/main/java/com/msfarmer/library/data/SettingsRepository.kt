@@ -82,7 +82,7 @@ class SettingsRepository(private val context: Context) {
             pauseOnBoxFull = prefs[Keys.PAUSE_ON_BOX_FULL] ?: true,
             autoRetryNetwork = prefs[Keys.AUTO_RETRY_NETWORK] ?: true,
             dateResetGuard = prefs[Keys.DATE_RESET_GUARD] ?: true,
-            maxRuns = prefs[Keys.MAX_RUNS] ?: 30,
+            maxRuns = (prefs[Keys.MAX_RUNS] ?: 0).let { if (it == 30) 0 else it },
             orbsPerClear = prefs[Keys.ORBS_PER_CLEAR] ?: 1,
             matchThreshold = prefs[Keys.MATCH_THRESHOLD] ?: 0.85f,
             tapDurationMs = prefs[Keys.TAP_DURATION_MS] ?: 75L,

@@ -178,7 +178,7 @@ object ProfileArchiveManager {
             pauseOnBoxFull = sObj.optBoolean("pauseOnBoxFull", true),
             autoRetryNetwork = sObj.optBoolean("autoRetryNetwork", true),
             dateResetGuard = sObj.optBoolean("dateResetGuard", true),
-            maxRuns = sObj.optInt("maxRuns", 30),
+            maxRuns = sObj.optInt("maxRuns", 0),
             orbsPerClear = sObj.optInt("orbsPerClear", 1),
             matchThreshold = sObj.optDouble("matchThreshold", 0.85).toFloat(),
             tapDurationMs = sObj.optLong("tapDurationMs", 75L),

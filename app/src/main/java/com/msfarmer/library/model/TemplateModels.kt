@@ -329,7 +329,7 @@ data class EngineSnapshot(
     val completedRuns: Int = 0,
     val skippedQuests: Int = 0,
     val estimatedOrbs: Int = 0,
-    val maxRuns: Int = 30,
+    val maxRuns: Int = 0,
     val currentTurnCount: Int = 0,
     val avgClearSeconds: Float = 0f,
     val runsPerHour: Float = 0f,

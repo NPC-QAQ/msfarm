@@ -25,6 +25,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import com.msfarmer.library.engine.AutomationRuntime
+import com.msfarmer.library.model.EngineSnapshot
 import com.msfarmer.library.model.FarmState
 import com.msfarmer.library.model.TapPointId
 import com.msfarmer.library.model.TemplateId
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class OverlayService : Service() {
 
@@ -46,8 +48,21 @@ class OverlayService : Service() {
 
     private var hudView: View? = null
     private var hudParams: WindowManager.LayoutParams? = null
+    private var expandedContainer: View? = null
+    private var foldedTab: View? = null
+    private var foldedChevron: TextView? = null
+    private var foldedDotDrawable: GradientDrawable? = null
+    private var foldedTabBg: GradientDrawable? = null
     private var statusText: TextView? = null
     private var playPauseBtn: Button? = null
+
+    private var isFolded: Boolean = false
+    private var dockedRight: Boolean = true
+    private var hasCustomFoldedY: Boolean = false
+    private var foldedY: Int = 0
+    private var expandedX: Int = 0
+    private var expandedY: Int = 0
+    private var wasActivelyRunning: Boolean = false
 
     private var calibrationContainer: View? = null
     private var activeCalibrationBitmap: Bitmap? = null
@@ -120,7 +135,18 @@ class OverlayService : Service() {
         if (hudView != null) return
         if (!Settings.canDrawOverlays(this)) return
 
-        val container = LinearLayout(this).apply {
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(640)
+        expandedX = dp(10)
+        expandedY = dp(84)
+        foldedY = (screenH * FOLDED_SAFE_TOP_FRACTION).toInt().coerceAtLeast(dp(12))
+        hasCustomFoldedY = false
+        dockedRight = true
+        isFolded = false
+
+        val rootContainer = FrameLayout(this)
+
+        // Expanded Mode: compact single-row control bar + manual fold button
+        val expanded = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(9), dp(7), dp(9), dp(7))
             background = GradientDrawable().apply {
@@ -130,7 +156,6 @@ class OverlayService : Service() {
             }
         }
 
-        // Compact single-row HUD: drag handle + live status + ▶ 開始 + ■ 停 + 擷取
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -172,12 +197,66 @@ class OverlayService : Service() {
             openTemplateCalibrator(null)
         }
 
+        val foldBtn = makeMiniButton("▾", Color.rgb(69, 90, 100)) {
+            setFolded(true)
+        }.apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0
+        }
+
         row.addView(dragHandle)
         row.addView(status)
         row.addView(playBtn)
         row.addView(stopBtn)
         row.addView(calibrateBtn)
-        container.addView(row)
+        row.addView(foldBtn)
+        expanded.addView(row)
+
+        // Folded Mode: tiny semi-transparent edge-docked tab (~26dp x 42dp) with zero ticking text
+        val tabBg = GradientDrawable().apply {
+            setColor(Color.argb(200, 18, 24, 40))
+            setStroke(dp(1), Color.argb(180, 255, 193, 7))
+        }
+        foldedTabBg = tabBg
+
+        val dotDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.rgb(158, 158, 158))
+        }
+        foldedDotDrawable = dotDrawable
+
+        val dotView = View(this).apply {
+            background = dotDrawable
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply {
+                marginEnd = dp(3)
+            }
+        }
+
+        val chevron = TextView(this).apply {
+            text = "◀"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+        }
+        foldedChevron = chevron
+
+        val folded = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            alpha = 0.65f
+            minimumWidth = dp(26)
+            minimumHeight = dp(42)
+            setPadding(dp(5), dp(6), dp(5), dp(6))
+            background = tabBg
+            visibility = View.GONE
+            addView(dotView)
+            addView(chevron)
+        }
+
+        expandedContainer = expanded
+        foldedTab = folded
+        updateFoldedTabAppearance()
+
+        rootContainer.addView(expanded)
+        rootContainer.addView(folded)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -187,30 +266,115 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(10)
-            y = dp(84)
+            x = expandedX
+            y = expandedY
         }
 
-        attachDragListener(dragHandle, params, container)
-        attachDragListener(status, params, container)
-        windowManager.addView(container, params)
-        hudView = container
+        attachExpandedDragListener(dragHandle, params, rootContainer)
+        attachExpandedDragListener(status, params, rootContainer)
+        attachFoldedTabTouchListener(folded, params, rootContainer)
+
+        windowManager.addView(rootContainer, params)
+        hudView = rootContainer
         hudParams = params
         _isOverlayVisible.value = true
 
+        val initialSnap = runtime.automationEngine.snapshot.value
+        wasActivelyRunning = initialSnap.isRunning && !initialSnap.isPaused
+        refreshExpandedControls(initialSnap)
+        updateFoldedStatusDot(initialSnap)
+        if (wasActivelyRunning) {
+            setFolded(true)
+        }
+
         uiScope.launch {
             runtime.automationEngine.snapshot.collect { snap ->
-                val stateCode = if (snap.isRunning && snap.isPaused) "PAUSE" else snap.state.shortCode
-                val rateStr = "${snap.orbsPerHour.toInt()}/hr"
-                statusText?.text = "[$stateCode] | ✓${snap.completedRuns} | $rateStr | T${snap.currentTurnCount}"
+                val isActivelyRunning = snap.isRunning && !snap.isPaused
+                updateFoldedStatusDot(snap)
 
-                playPauseBtn?.text = when {
-                    !snap.isRunning -> "▶ 開始"
-                    snap.isPaused -> "▶ 繼續"
-                    else -> "⏸ 暫停"
+                // Smart auto-fold when automation starts/resumes; auto-unfold on pause/stop
+                if (isActivelyRunning && !wasActivelyRunning) {
+                    setFolded(true)
+                } else if (!isActivelyRunning && wasActivelyRunning) {
+                    setFolded(false)
+                }
+                wasActivelyRunning = isActivelyRunning
+
+                // Avoid mutating hidden expanded text while folded (zero pixel churn)
+                if (!isFolded) {
+                    refreshExpandedControls(snap)
                 }
             }
         }
+    }
+
+    private fun refreshExpandedControls(snap: EngineSnapshot) {
+        val stateCode = if (snap.isRunning && snap.isPaused) "PAUSE" else snap.state.shortCode
+        val rateStr = "${snap.orbsPerHour.toInt()}/hr"
+        statusText?.text = "[$stateCode] | ✓${snap.completedRuns} | $rateStr | T${snap.currentTurnCount}"
+
+        playPauseBtn?.text = when {
+            !snap.isRunning -> "▶ 開始"
+            snap.isPaused -> "▶ 繼續"
+            else -> "⏸ 暫停"
+        }
+    }
+
+    private fun updateFoldedStatusDot(snap: EngineSnapshot) {
+        val dotColor = when {
+            snap.isRunning && !snap.isPaused -> Color.rgb(76, 175, 80) // green = running
+            snap.isRunning && snap.isPaused -> Color.rgb(255, 179, 0)  // amber = paused
+            else -> Color.rgb(158, 158, 158)                           // gray = idle/stopped
+        }
+        foldedDotDrawable?.setColor(dotColor)
+    }
+
+    private fun updateFoldedTabAppearance() {
+        foldedChevron?.text = if (dockedRight) "◀" else "▶"
+        val r = dp(12).toFloat()
+        foldedTabBg?.cornerRadii = if (dockedRight) {
+            floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+        } else {
+            floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+        }
+    }
+
+    private fun setFolded(fold: Boolean) {
+        val root = hudView ?: return
+        val params = hudParams ?: return
+        val expanded = expandedContainer ?: return
+        val folded = foldedTab ?: return
+
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(360)
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(640)
+
+        isFolded = fold
+        if (fold) {
+            expanded.visibility = View.GONE
+            folded.visibility = View.VISIBLE
+            updateFoldedTabAppearance()
+            folded.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val tabW = folded.measuredWidth.coerceAtLeast(dp(26))
+            val tabH = folded.measuredHeight.coerceAtLeast(dp(42))
+            val maxY = (screenH - tabH - dp(12)).coerceAtLeast(dp(12))
+            if (!hasCustomFoldedY) {
+                foldedY = (screenH * FOLDED_SAFE_TOP_FRACTION).toInt().coerceIn(dp(12), maxY)
+            }
+            params.x = if (dockedRight) (screenW - tabW).coerceAtLeast(0) else 0
+            params.y = foldedY.coerceIn(dp(12), maxY)
+        } else {
+            folded.visibility = View.GONE
+            expanded.visibility = View.VISIBLE
+            refreshExpandedControls(runtime.automationEngine.snapshot.value)
+            expanded.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val expW = expanded.measuredWidth.coerceAtLeast(dp(220))
+            val expH = expanded.measuredHeight.coerceAtLeast(dp(44))
+            val maxX = (screenW - expW).coerceAtLeast(0)
+            val maxY = (screenH - expH - dp(16)).coerceAtLeast(dp(16))
+            params.x = expandedX.coerceIn(0, maxX)
+            params.y = expandedY.coerceIn(dp(16), maxY)
+        }
+        runCatching { windowManager.updateViewLayout(root, params) }
     }
 
     private fun openTemplateCalibrator(initialSlot: TemplateId?) {
@@ -219,7 +383,7 @@ class OverlayService : Service() {
             runtime.pauseAutomation("進入按鈕模板擷取")
         }
 
-        // Temporarily hide HUD when capturing frame
+        // Temporarily hide HUD (folded or expanded) when capturing frame
         hudView?.visibility = View.INVISIBLE
         val bitmap = runtime.screenCaptureManager.captureLatestBitmap()
         hudView?.visibility = View.VISIBLE
@@ -452,7 +616,7 @@ class OverlayService : Service() {
         activeCalibrationBitmap = null
     }
 
-    private fun attachDragListener(handle: View, params: WindowManager.LayoutParams, root: View) {
+    private fun attachExpandedDragListener(handle: View, params: WindowManager.LayoutParams, root: View) {
         var initX = 0
         var initY = 0
         var touchX = 0f
@@ -467,9 +631,72 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initX + (event.rawX - touchX).toInt()
-                    params.y = initY + (event.rawY - touchY).toInt()
+                    val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(360)
+                    val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(640)
+                    val maxX = (screenW - root.width.coerceAtLeast(dp(120))).coerceAtLeast(0)
+                    val maxY = (screenH - root.height.coerceAtLeast(dp(44))).coerceAtLeast(0)
+                    params.x = (initX + (event.rawX - touchX).toInt()).coerceIn(0, maxX)
+                    params.y = (initY + (event.rawY - touchY).toInt()).coerceIn(0, maxY)
+                    expandedX = params.x
+                    expandedY = params.y
                     runCatching { windowManager.updateViewLayout(root, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun attachFoldedTabTouchListener(tab: View, params: WindowManager.LayoutParams, root: View) {
+        val touchSlop = dp(8)
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+        tab.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = params.x
+                    initY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        moved = true
+                    }
+                    if (moved) {
+                        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(360)
+                        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(640)
+                        val tabW = root.width.coerceAtLeast(dp(26))
+                        val tabH = root.height.coerceAtLeast(dp(42))
+                        params.x = (initX + dx).coerceIn(0, (screenW - tabW).coerceAtLeast(0))
+                        params.y = (initY + dy).coerceIn(dp(12), (screenH - tabH - dp(12)).coerceAtLeast(dp(12)))
+                        runCatching { windowManager.updateViewLayout(root, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        setFolded(false)
+                    } else {
+                        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(360)
+                        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(640)
+                        val tabW = root.width.coerceAtLeast(dp(26))
+                        val tabH = root.height.coerceAtLeast(dp(42))
+                        dockedRight = (params.x + tabW / 2) >= screenW / 2
+                        params.x = if (dockedRight) (screenW - tabW).coerceAtLeast(0) else 0
+                        params.y = params.y.coerceIn(dp(12), (screenH - tabH - dp(12)).coerceAtLeast(dp(12)))
+                        foldedY = params.y
+                        hasCustomFoldedY = true
+                        updateFoldedTabAppearance()
+                        runCatching { windowManager.updateViewLayout(root, params) }
+                    }
                     true
                 }
                 else -> false
@@ -508,6 +735,15 @@ class OverlayService : Service() {
         dismissCalibrationOverlay()
         hudView?.let { runCatching { windowManager.removeView(it) } }
         hudView = null
+        hudParams = null
+        expandedContainer = null
+        foldedTab = null
+        foldedChevron = null
+        foldedDotDrawable = null
+        foldedTabBg = null
+        isFolded = false
+        wasActivelyRunning = false
+        hasCustomFoldedY = false
         _isOverlayVisible.value = false
         uiScope.cancel()
         super.onDestroy()
@@ -520,6 +756,7 @@ class OverlayService : Service() {
         const val ACTION_OPEN_TAP_CALIBRATOR = "com.msfarmer.library.overlay.TAP_CALIBRATE"
         const val EXTRA_TEMPLATE_ID = "template_id"
         const val EXTRA_TAP_POINT_ID = "tap_point_id"
+        private const val FOLDED_SAFE_TOP_FRACTION = 0.04f
 
         private val _isOverlayVisible = MutableStateFlow(false)
         val isOverlayVisible: StateFlow<Boolean> = _isOverlayVisible.asStateFlow()
