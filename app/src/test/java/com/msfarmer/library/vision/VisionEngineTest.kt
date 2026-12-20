@@ -185,4 +185,50 @@ class VisionEngineTest {
             PerceptualHash.isSimilar(hashA, hashB, maxDistance = 8)
         )
     }
+
+    @Test
+    fun turnIndicatorToleratesFrozenForestVolcanoTintWhenNccIsHighWhileSafetyButtonsStayStrict() {
+        val engine = VisionEngine(analysisWidth = 360)
+        val fw = 360
+        val fh = 640
+        val tw = 44
+        val th = 20
+        val tx = 14
+        val ty = 480
+
+        // High-contrast crisp icon patch
+        val tplPixels = IntArray(tw * th) { idx ->
+            val x = idx % tw
+            val y = idx / tw
+            if ((x / 4 + y / 4) % 2 == 0) argb(235, 220, 45) else argb(30, 35, 45)
+        }
+        val tplImg = RgbImage(tw, th, tplPixels)
+        val roi = NormalizedRect(
+            left = tx.toFloat() / fw,
+            top = ty.toFloat() / fh,
+            right = (tx + tw).toFloat() / fw,
+            bottom = (ty + th).toFloat() / fh
+        )
+
+        // Frame with 30% Frozen icy cyan-white frost overlay (rgbDistance ~0.18 > 0.14 but < 0.23, NCC ~ 1.0)
+        val tintedFrame = RgbImage(fw, fh, IntArray(fw * fh) { argb(20, 20, 24) })
+        for (y in 0 until th) {
+            for (x in 0 until tw) {
+                val p = tplPixels[y * tw + x]
+                val r = (((p ushr 16) and 0xFF) * 0.70f + 165f * 0.30f).toInt().coerceIn(0, 255)
+                val g = (((p ushr 8) and 0xFF) * 0.70f + 225f * 0.30f).toInt().coerceIn(0, 255)
+                val b = ((p and 0xFF) * 0.70f + 255f * 0.30f).toInt().coerceIn(0, 255)
+                tintedFrame.pixels[(ty + y) * fw + (tx + x)] = argb(r, g, b)
+            }
+        }
+
+        val turnTpl = VisionTemplate(TemplateId.TURN_INDICATOR, tplImg, roi, fw, fh)
+        val safetyTpl = VisionTemplate(TemplateId.USE_STAMINA_MIN_BTN, tplImg, roi, fw, fh)
+
+        val turnRes = engine.matchTemplate(tintedFrame, turnTpl, threshold = 0.80f)
+        val safetyRes = engine.matchTemplate(tintedFrame, safetyTpl, threshold = 0.80f)
+
+        assertTrue("TURN_INDICATOR should match under Frozen/Forest/Volcano tint when NCC >= 0.90 (dist=${turnRes.colorDistance})", turnRes.matched)
+        assertFalse("Safety buttons must keep strict 0.14f color rejection (dist=${safetyRes.colorDistance})", safetyRes.matched)
+    }
 }

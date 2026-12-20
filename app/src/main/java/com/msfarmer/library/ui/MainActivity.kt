@@ -515,6 +515,14 @@ private fun EfficiencySettingsScreen(
                 )
 
                 SettingSwitchRow(
+                    title = "書庫點數耗盡自動使用「任選鈴」",
+                    subtitle = "自動點擊右下角任選鈴並選擇「全屬性的書庫點數消耗0」，絕不消耗寶珠",
+                    checked = settings.autoUseGoldenBell,
+                    onCheckedChange = { c ->
+                        scope.launch { runtime.settingsRepository.updateSettings { it.copy(autoUseGoldenBell = c) } }
+                    }
+                )
+                SettingSwitchRow(
                     title = "怪物箱已滿立即暫停",
                     subtitle = "發出通知提醒整理，絕不點寶珠擴充",
                     checked = settings.pauseOnBoxFull,
@@ -694,10 +702,12 @@ private fun TemplateProfileManagerScreen(
     }
     val optionalTemplates = remember {
         listOf(
-            TemplateId.NETWORK_ERROR_RETRY_BTN,
-            TemplateId.DATE_CHANGE_POPUP,
             TemplateId.INSUFFICIENT_POINTS_POPUP,
             TemplateId.USE_GOLDEN_BELL_BTN,
+            TemplateId.GOLDEN_BELL_ZERO_PT_OPTION,
+            TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
+            TemplateId.NETWORK_ERROR_RETRY_BTN,
+            TemplateId.DATE_CHANGE_POPUP,
             TemplateId.FRIEND_REQUEST_CANCEL_BTN,
             TemplateId.NO_QUESTS_LEFT,
             TemplateId.GIVE_UP_BTN,

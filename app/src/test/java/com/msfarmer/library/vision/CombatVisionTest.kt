@@ -282,6 +282,127 @@ class CombatVisionTest {
         assertEquals(null, aim)
     }
 
+    @Test
+    fun twoPassHazeAdaptiveDetectorFindsBadgesUnderForestVolcanoAndFrozenBlizzard() {
+        val vision = CombatVision()
+        val clean = buildSyntheticBadgeFrame(bgR = 45, bgG = 50, bgB = 55)
+
+        // Forest 28% green mist tint over playfield
+        val forest = applyTintOverlay(clean, alpha = 0.28f, tintR = 110, tintG = 215, tintB = 95)
+        val forestAim = vision.computeAllyAim(forest, expectedSlotIndex = 0)
+        assertNotNull("Haze pass must locate badges under Forest green mist", forestAim)
+        assertTrue(
+            "Forest 1P->4P should aim right (~0 deg), got ${forestAim!!.launchAngleDeg}",
+            forestAim.launchAngleDeg < 12.0 || forestAim.launchAngleDeg > 348.0
+        )
+
+        // Volcano 30% orange heat haze over playfield
+        val volcano = applyTintOverlay(clean, alpha = 0.30f, tintR = 255, tintG = 115, tintB = 40)
+        val volcanoAim = vision.computeAllyAim(volcano, expectedSlotIndex = 0)
+        assertNotNull("Haze pass must locate badges under Volcano orange heat haze", volcanoAim)
+        assertTrue(
+            "Volcano 1P->4P should aim right (~0 deg), got ${volcanoAim!!.launchAngleDeg}",
+            volcanoAim.launchAngleDeg < 12.0 || volcanoAim.launchAngleDeg > 348.0
+        )
+
+        // Frozen / Blizzard 45% icy cyan-white frost whiteout over playfield
+        val frozen = applyTintOverlay(clean, alpha = 0.45f, tintR = 195, tintG = 232, tintB = 255)
+        val frozenAim = vision.computeAllyAim(frozen, expectedSlotIndex = 0)
+        assertNotNull("Haze pass must locate badges under Frozen/Blizzard whiteout", frozenAim)
+        assertTrue(
+            "Frozen 1P->4P should aim right (~0 deg), got ${frozenAim!!.launchAngleDeg}",
+            frozenAim.launchAngleDeg < 12.0 || frozenAim.launchAngleDeg > 348.0
+        )
+    }
+
+    @Test
+    fun trimmedMotionSettlementIgnoresDriftingParticlesWhileBlockingFullArenaCombos() {
+        val tracker = PlayfieldSettlementTracker()
+        val w = 180
+        val h = 320
+        val base1 = RgbImage(w, h, IntArray(w * h) { argb(50, 55, 50) })
+        val base2 = RgbImage(w, h, IntArray(w * h) { argb(50, 55, 50) })
+        // Sprinkle drifting bright green leaves/snowflakes across ~10% of playfield blocks (mean ~8.8, trimmed70 ~0.0)
+        for (y in 55 until 88) {
+            for (x in 15 until 60) {
+                base1.pixels[y * w + x] = argb(100, 230, 90)
+            }
+        }
+        for (y in 125 until 158) {
+            for (x in 110 until 155) {
+                base2.pixels[y * w + x] = argb(100, 230, 90)
+            }
+        }
+
+        tracker.update(base1)
+        val particleDelta = tracker.update(base2)
+        assertTrue(
+            "Particle global mean should exceed 5.5 to exercise trimmed path, got $particleDelta",
+            particleDelta > 5.5f
+        )
+        assertEquals(
+            "70% trimmed settlement must treat drifting leaves/embers/snow as settled",
+            1,
+            tracker.consecutiveStillFrames
+        )
+
+        // Full-arena friendship combo flash (+65 across entire arena) MUST reset still frames to 0
+        val comboFlash = RgbImage(w, h, IntArray(w * h) { argb(115, 120, 145) })
+        tracker.update(comboFlash)
+        assertEquals("Full-arena combo flash must reset consecutiveStillFrames", 0, tracker.consecutiveStillFrames)
+    }
+
+    private fun buildSyntheticBadgeFrame(bgR: Int, bgG: Int, bgB: Int): RgbImage {
+        val w = 540
+        val h = 960
+        val pixels = IntArray(w * h) { argb(bgR, bgG, bgB) }
+        val cv = CombatVision()
+        val red = argb(225, 25, 25)
+        val white = argb(250, 250, 250)
+        val centersX = listOf(0.20f, 0.40f, 0.60f, 0.80f)
+        val badgeTopY = (h * 0.62f).toInt()
+        val bw = 48
+        val bh = 18
+        for (slot in 0 until 4) {
+            val glyph = cv.defaultBadgeGlyph(slot)
+            val x0 = (w * centersX[slot]).toInt() - bw / 2
+            for (y in (badgeTopY - 2)..(badgeTopY + bh + 1)) {
+                for (x in (x0 - 2)..(x0 + bw + 1)) {
+                    if (x in 0 until w && y in 0 until h) pixels[y * w + x] = white
+                }
+            }
+            for (gy in 0 until CombatVision.GLYPH_H) {
+                val sy0 = badgeTopY + (gy * bh) / CombatVision.GLYPH_H
+                val sy1 = badgeTopY + ((gy + 1) * bh) / CombatVision.GLYPH_H
+                for (gx in 0 until CombatVision.GLYPH_W) {
+                    if (glyph[gy * CombatVision.GLYPH_W + gx] > 0.5f) {
+                        val sx0 = x0 + (gx * bw) / CombatVision.GLYPH_W
+                        val sx1 = x0 + ((gx + 1) * bw) / CombatVision.GLYPH_W
+                        for (sy in sy0 until sy1.coerceAtLeast(sy0 + 1)) {
+                            for (sx in sx0 until sx1.coerceAtLeast(sx0 + 1)) {
+                                if (sx in 0 until w && sy in 0 until h) pixels[sy * w + sx] = red
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return RgbImage(w, h, pixels)
+    }
+
+    private fun applyTintOverlay(src: RgbImage, alpha: Float, tintR: Int, tintG: Int, tintB: Int): RgbImage {
+        val inv = 1f - alpha
+        val out = IntArray(src.pixels.size)
+        for (i in src.pixels.indices) {
+            val p = src.pixels[i]
+            val r = (((p ushr 16) and 0xFF) * inv + tintR * alpha).toInt().coerceIn(0, 255)
+            val g = (((p ushr 8) and 0xFF) * inv + tintG * alpha).toInt().coerceIn(0, 255)
+            val b = ((p and 0xFF) * inv + tintB * alpha).toInt().coerceIn(0, 255)
+            out[i] = argb(r, g, b)
+        }
+        return RgbImage(src.width, src.height, out)
+    }
+
     private fun drawCircle(img: RgbImage, cx: Int, cy: Int, r: Int, color: Int) {
         val r2 = r * r
         for (y in (cy - r)..(cy + r)) {

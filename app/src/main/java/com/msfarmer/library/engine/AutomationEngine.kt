@@ -117,10 +117,16 @@ class AutomationEngine(
     private var currentRunAborted: Boolean = false
     private var awaitingStaminaConfirm: Boolean = false
     private var awaitingStaminaOk: Boolean = false
-    private var awaitingGoldenBellConfirm: Boolean = false
-    private var awaitingGoldenBellOk: Boolean = false
+    // 0=idle, 1=select 0pt option (全屬性的書庫點數消耗0), 2=confirm yes, 3=dismiss final OK
+    private var goldenBellStage: Int = 0
+    private var goldenBellStageEnteredAtMs: Long = 0L
+    private var lastGoldenBellAttemptAtMs: Long = 0L
+    private var lastBadgeSnapshot: List<NormalizedPoint> = emptyList()
+    private var consecutiveStationaryBadgeFrames: Int = 0
     private var awaitingGiveUpConfirm: Boolean = false
-    private var awaitingExtraChanceConfirm: Boolean = false
+    private var extraChanceConfirmUntilMs: Long = 0L
+    private var extraChanceSafeTapHoldUntilMs: Long = 0L
+    private var extraChanceConfirmCount: Int = 0
     private var helperSelectAttempt: Int = 0
 
     fun start(scope: CoroutineScope) {
@@ -327,29 +333,94 @@ class AutomationEngine(
             return true
         }
 
-        // 4. Insufficient Library Points -> Auto-use Golden Bell (任選鈴, 2hr 0pt) with strict high-confidence
-        // guardrail (NEVER tap Orbs!), or stop cleanly if Golden Bell button is not safely detected.
-        if (awaitingGoldenBellOk) {
-            val okBtn = matches[TemplateId.MODAL_OK_BTN]?.takeIf { it.matched }
-                ?: matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
-            if (okBtn != null) {
-                performTap(dispatcher, NormalizedPoint(okBtn.centerNormX, okBtn.centerNormY), settings, now, "任選鈴已啟用，點擊 OK 繼續")
-                awaitingGoldenBellOk = false
-                stateEnteredAtMs = now
+        // 4. Insufficient Library Points -> Auto-use Golden Bell (任選鈴 → 全屬性的書庫點數消耗0 → 是 → OK)
+        // Strict high-confidence guardrail (>= 0.88, NEVER tap Orbs) + timeout/cooldown against 0-bell loops.
+        if (goldenBellStage != 0) {
+            if (now - goldenBellStageEnteredAtMs > GOLDEN_BELL_FLOW_TIMEOUT_MS) {
+                goldenBellStage = 0
+                stopWithAlert(
+                    "任選鈴啟用逾時",
+                    "自動使用任選鈴逾時（可能已無任選鈴或尚未擷取「全屬性的書庫點數消耗0」模板），已安全停止"
+                )
                 return true
             }
-        }
-        if (awaitingGoldenBellConfirm) {
-            val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
-            if (confirmYes != null && confirmYes.matched) {
-                performTap(dispatcher, NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY), settings, now, "確認使用任選鈴（開啟 2 小時 0 pt 免費遊玩）")
-                awaitingGoldenBellConfirm = false
-                awaitingGoldenBellOk = true
-                return true
+            when (goldenBellStage) {
+                1 -> {
+                    val zeroPtOpt = matches[TemplateId.GOLDEN_BELL_ZERO_PT_OPTION]
+                    if (zeroPtOpt != null && zeroPtOpt.matched && zeroPtOpt.score >= STAMINA_MIN_HIGH_CONFIDENCE) {
+                        performTap(
+                            dispatcher,
+                            NormalizedPoint(zeroPtOpt.centerNormX, zeroPtOpt.centerNormY),
+                            settings,
+                            now,
+                            "任選鈴選單：點擊「全屬性的書庫點數消耗0」(score=${"%.2f".format(zeroPtOpt.score)})"
+                        )
+                        goldenBellStage = 2
+                        goldenBellStageEnteredAtMs = now
+                        return true
+                    }
+                    // Fallback if a simplified build jumps directly to confirmation modal
+                    val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
+                    if (confirmYes != null && confirmYes.matched) {
+                        performTap(
+                            dispatcher,
+                            NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY),
+                            settings,
+                            now,
+                            "確認使用任選鈴（開啟書庫點數消耗 0）"
+                        )
+                        goldenBellStage = 3
+                        goldenBellStageEnteredAtMs = now
+                        return true
+                    }
+                    return true
+                }
+                2 -> {
+                    val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
+                    if (confirmYes != null && confirmYes.matched) {
+                        performTap(
+                            dispatcher,
+                            NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY),
+                            settings,
+                            now,
+                            "確認使用任選鈴（開啟書庫點數消耗 0）"
+                        )
+                        goldenBellStage = 3
+                        goldenBellStageEnteredAtMs = now
+                        return true
+                    }
+                    return true
+                }
+                3 -> {
+                    val okBtn = matches[TemplateId.MODAL_OK_BTN]?.takeIf { it.matched }
+                        ?: matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
+                    if (okBtn != null) {
+                        performTap(
+                            dispatcher,
+                            NormalizedPoint(okBtn.centerNormX, okBtn.centerNormY),
+                            settings,
+                            now,
+                            "任選鈴已啟用（書庫點數消耗 0），點擊 OK 繼續"
+                        )
+                        goldenBellStage = 0
+                        transitionTo(FarmState.LIBRARY_LIST, "任選鈴已啟用，返回追憶書庫繼續農珠")
+                        return true
+                    }
+                    if (matches[TemplateId.LIBRARY_HEADER]?.matched == true &&
+                        now - goldenBellStageEnteredAtMs >= 1200L
+                    ) {
+                        goldenBellStage = 0
+                        transitionTo(FarmState.LIBRARY_LIST, "任選鈴已啟用，返回追憶書庫繼續農珠")
+                        return true
+                    }
+                    return true
+                }
             }
         }
         if (matches[TemplateId.INSUFFICIENT_POINTS_POPUP]?.matched == true) {
-            if (settings.autoUseGoldenBell) {
+            val canRetryBell = lastGoldenBellAttemptAtMs == 0L ||
+                (now - lastGoldenBellAttemptAtMs) >= GOLDEN_BELL_RETRY_COOLDOWN_MS
+            if (settings.autoUseGoldenBell && canRetryBell) {
                 val bellBtn = matches[TemplateId.USE_GOLDEN_BELL_BTN]
                 if (bellBtn != null && bellBtn.matched && bellBtn.score >= STAMINA_MIN_HIGH_CONFIDENCE) {
                     performTap(
@@ -357,9 +428,11 @@ class AutomationEngine(
                         NormalizedPoint(bellBtn.centerNormX, bellBtn.centerNormY),
                         settings,
                         now,
-                        "書庫點數耗盡 → 自動使用任選鈴 (score=${"%.2f".format(bellBtn.score)})"
+                        "書庫點數耗盡 → 點擊右下角「任選鈴」按鈕 (score=${"%.2f".format(bellBtn.score)})"
                     )
-                    awaitingGoldenBellConfirm = true
+                    goldenBellStage = 1
+                    goldenBellStageEnteredAtMs = now
+                    lastGoldenBellAttemptAtMs = now
                     return true
                 }
             }
@@ -401,6 +474,7 @@ class AutomationEngine(
             matches[TemplateId.RESULT_OK_BTN]?.matched == true ||
             matches[TemplateId.CLEAR_SUMMARY_OK_LEFT]?.matched == true ||
             matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.matched == true ||
+            matches[TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN]?.matched == true ||
             matches[TemplateId.CLEAR_BANNER]?.matched == true
         ) {
             lastRapidSkipAtMs = 0L
@@ -856,6 +930,8 @@ class AutomationEngine(
 
         if (!inBattle || interruptPresent) {
             playfieldSettlement.reset()
+            lastBadgeSnapshot = emptyList()
+            consecutiveStationaryBadgeFrames = 0
             // Instant IN_COMBAT -> POST_QUEST_RESULTS handoff:
             // Once at least 1 shot has been fired, if both battle anchors vanish for 2 consecutive
             // frames (~350-500ms) with no defeat/network/library screen, enter turbo result skipping immediately.
@@ -880,9 +956,11 @@ class AutomationEngine(
         }
         consecutiveMissingBattleAnchorFrames = 0
 
-        // Brief post-launch settle wait (1.4s) before resuming stillness checks
+        // Brief post-launch settle wait (1.15s) before resuming stillness checks
         if (now < postLaunchWaitUntilMs) {
             playfieldSettlement.reset()
+            lastBadgeSnapshot = emptyList()
+            consecutiveStationaryBadgeFrames = 0
             return
         }
 
@@ -900,26 +978,68 @@ class AutomationEngine(
 
         val prevFrame = playfieldSettlement.lastFrame()
         val motionDelta = playfieldSettlement.update(frame)
-        if (motionDelta >= HIGH_MOTION_COMBO_DELTA) {
+        val trimmedMotionDelta = playfieldSettlement.lastTrimmedMotionDelta
+        // Only classify as a true high-motion friendship combo when BOTH mean >= 12 AND trimmed70 >= 7.5
+        // (or extreme mean >= 18). Heavy diagonal Frozen blizzards (~12.6 mean, ~6.4 trimmed70) must NOT
+        // falsely reset lastHighMotionAtMs or stall stationary-badge settlement!
+        val isRealHighMotionCombo = prevFrame != null && (
+            motionDelta >= EXTREME_COMBO_DELTA ||
+                (motionDelta >= HIGH_MOTION_COMBO_DELTA && trimmedMotionDelta >= HIGH_MOTION_TRIMMED_DELTA)
+            )
+        if (isRealHighMotionCombo) {
             lastHighMotionAtMs = now
             consecutiveLowDiffShots = 0
+            lastBadgeSnapshot = emptyList()
+            consecutiveStationaryBadgeFrames = 0
+        } else if (playfieldSettlement.consecutiveStillFrames < REQUIRED_STILL_FRAMES) {
+            // Stationary-badge settlement fallback for full-screen breathing glows & heavy blizzards
+            // (Volcano heat pulse, Forest sunbeams, Frozen snowstorms):
+            // if >= 2 ally badges sit still (< 0.015 drift) for 3 consecutive ticks while trimmed70 < 9.0,
+            // allow firing in ~540ms without stalling 4.5s on forceResumeCombat.
+            val curBadges = combatVision.detectVisibleAllyCenters(frame)
+            if (prevFrame != null &&
+                trimmedMotionDelta < STATIONARY_BADGE_MAX_TRIMMED_DELTA &&
+                curBadges.size >= 2 &&
+                lastBadgeSnapshot.size >= 2
+            ) {
+                val stableMatches = curBadges.count { cur ->
+                    lastBadgeSnapshot.any { prev ->
+                        kotlin.math.hypot(
+                            (cur.x - prev.x).toDouble(),
+                            (cur.y - prev.y).toDouble()
+                        ) < STATIONARY_BADGE_MAX_DRIFT
+                    }
+                }
+                if (stableMatches >= 2 && stableMatches == curBadges.size) {
+                    consecutiveStationaryBadgeFrames++
+                } else {
+                    consecutiveStationaryBadgeFrames = 0
+                }
+            } else {
+                consecutiveStationaryBadgeFrames = 0
+            }
+            lastBadgeSnapshot = curBadges
+        } else {
+            lastBadgeSnapshot = emptyList()
+            consecutiveStationaryBadgeFrames = 0
         }
 
-        // Only Ready to Shoot when IN_BATTLE is true AND >= 2 consecutive still frames (delta < 5.5).
-        // Smart auto-resume failsafe: starts counting 6.5s ONLY AFTER high-motion combo animations
-        // (delta >= 12.0) have ended, so long friendship combos (e.g. 162 Hits) are NEVER interrupted
-        // while animated Gravity Barriers (steady delta 6..10) still auto-resume cleanly!
+        // Only Ready to Shoot when IN_BATTLE is true AND:
+        //   - >= 2 consecutive still frames (global mean < 5.5 OR trimmed 70% mean < 4.2), OR
+        //   - >= 3 consecutive ticks with stationary ally badges under weather/glow (trimmed70 < 9.0), OR
+        //   - smart 4.5s auto-resume failsafe after real high-motion combo animations end.
         val idleAnchorMs = maxOf(lastCombatShotAtMs, lastHighMotionAtMs, stateEnteredAtMs)
+        val badgesSettled = consecutiveStationaryBadgeFrames >= REQUIRED_STATIONARY_BADGE_FRAMES
         val forceResumeCombat = idleAnchorMs > 0L &&
-            motionDelta < HIGH_MOTION_COMBO_DELTA &&
+            !isRealHighMotionCombo &&
             (now - idleAnchorMs) >= COMBAT_IDLE_FORCE_SHOT_MS
-        if (playfieldSettlement.consecutiveStillFrames < REQUIRED_STILL_FRAMES && !forceResumeCombat) {
+        if (playfieldSettlement.consecutiveStillFrames < REQUIRED_STILL_FRAMES && !badgesSettled && !forceResumeCombat) {
             return
         }
-        if (forceResumeCombat && playfieldSettlement.consecutiveStillFrames < REQUIRED_STILL_FRAMES) {
+        if (forceResumeCombat && playfieldSettlement.consecutiveStillFrames < REQUIRED_STILL_FRAMES && !badgesSettled) {
             logRepository.append(
                 currentState,
-                "場地特效持續動畫超過 ${COMBAT_IDLE_FORCE_SHOT_MS / 1000}s（delta=${"%.1f".format(motionDelta)}），自動恢復彈射 [ANOMALY] state=${currentState.name} reason=force_resume_combat",
+                "場地特效持續動畫超過 ${COMBAT_IDLE_FORCE_SHOT_MS / 1000}s（delta=${"%.1f".format(motionDelta)}, trim70=${"%.1f".format(trimmedMotionDelta)}），自動恢復彈射 [ANOMALY] state=${currentState.name} reason=force_resume_combat",
                 "WARN"
             )
             lastCombatShotAtMs = now
@@ -1027,6 +1147,8 @@ class AutomationEngine(
             expectedSlot = (expectedSlot % 4) + 1
             consecutiveLowDiffShots = 0
             playfieldSettlement.reset()
+            lastBadgeSnapshot = emptyList()
+            consecutiveStationaryBadgeFrames = 0
             val afterNow = clockMs()
             lastCombatShotAtMs = afterNow
             postLaunchWaitUntilMs = afterNow + POST_LAUNCH_SETTLE_WAIT_MS
@@ -1252,19 +1374,34 @@ class AutomationEngine(
             return
         }
 
-        // Priority 4b: EX Stage ("EXTRA CHANCE!") -> strictly tap 放棄 (NEVER waste time on EX stage)
-        if (awaitingExtraChanceConfirm) {
-            matches[TemplateId.CONFIRM_YES_BTN]?.takeIf { it.matched }?.let { yesBtn ->
-                performPostQuestButtonTap(dispatcher, NormalizedPoint(yesBtn.centerNormX, yesBtn.centerNormY), now, "確認放棄 EX 追加關卡")
-                awaitingExtraChanceConfirm = false
-                stateEnteredAtMs = now
-                return
+        // Priority 4b: EX Stage ("EXTRA CHANCE!") -> strictly tap 放棄 across 1, 2, or 3+ chained
+        // double-confirmation popups ("放棄" → "確定要放棄嗎？" → "真的要放棄嗎？" [放棄 / 是]).
+        // Uses a 650ms cooldown (prevents stale-frame double-taps hitting 取消 on the opposite side)
+        // and keeps the confirm window alive across consecutive dialogs until the EX chain finishes.
+        val inExConfirmWindow = now < extraChanceConfirmUntilMs
+        val exFinalBtn = matches[TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN]?.takeIf { it.matched }
+        val exGiveUpBtn = matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.takeIf { it.matched }
+        val exConfirmYesBtn = if (inExConfirmWindow) matches[TemplateId.CONFIRM_YES_BTN]?.takeIf { it.matched } else null
+        val exTapTarget = exFinalBtn ?: exGiveUpBtn ?: exConfirmYesBtn
+        if (exTapTarget != null) {
+            extraChanceConfirmCount++
+            val label = when (exTapTarget.templateId) {
+                TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN -> "EX 最終確認彈窗（第 $extraChanceConfirmCount 次）→ 點擊「真的要放棄」"
+                TemplateId.CONFIRM_YES_BTN -> "EX 再次確認彈窗（第 $extraChanceConfirmCount 次）→ 點擊「是」確認放棄"
+                else -> if (extraChanceConfirmCount == 1) {
+                    "偵測到 EX 追加關卡（EXTRA CHANCE!）→ 自動點擊「放棄」"
+                } else {
+                    "EX 二次／再次確認彈窗（第 $extraChanceConfirmCount 次）→ 點擊「放棄」"
+                }
             }
-        }
-        matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.takeIf { it.matched }?.let { btn ->
-            performPostQuestButtonTap(dispatcher, NormalizedPoint(btn.centerNormX, btn.centerNormY), now, "偵測到 EX 追加關卡（EXTRA CHANCE!）→ 自動點擊「放棄」")
-            awaitingExtraChanceConfirm = true
+            dispatcher.tap(NormalizedPoint(exTapTarget.centerNormX, exTapTarget.centerNormY), nextPostQuestTapDurationMs())
+            lastActionAtMs = now
+            postQuestButtonCooldownUntilMs = now + EXTRA_CHANCE_TAP_COOLDOWN_MS
+            extraChanceConfirmUntilMs = now + EXTRA_CHANCE_CONFIRM_WINDOW_MS
+            extraChanceSafeTapHoldUntilMs = now + EXTRA_CHANCE_SAFE_TAP_HOLD_MS
+            postQuestSafeTapCount = 0
             stateEnteredAtMs = now
+            logRepository.append(currentState, label)
             return
         }
 
@@ -1279,6 +1416,7 @@ class AutomationEngine(
         // Use a dedicated 1.2s navigation cooldown and disable rapid safe-zone tapping so we NEVER
         // double-tap into 活動冒險 or scroll the Adventure Hub wheel during screen fade-in.
         matches[TemplateId.ADVENTURE_LIBRARY_BTN]?.takeIf { it.matched }?.let { btn ->
+            clearExtraChanceState()
             postQuestNavStarted = true
             dispatcher.tap(NormalizedPoint(btn.centerNormX, btn.centerNormY), nextPostQuestTapDurationMs())
             lastActionAtMs = now
@@ -1288,6 +1426,7 @@ class AutomationEngine(
             return
         }
         matches[TemplateId.HOME_ADVENTURE_BTN]?.takeIf { it.matched }?.let { btn ->
+            clearExtraChanceState()
             postQuestNavStarted = true
             dispatcher.longPress(NormalizedPoint(btn.centerNormX, btn.centerNormY), HOME_SHORTCUT_HOLD_MS)
             lastActionAtMs = now
@@ -1314,9 +1453,10 @@ class AutomationEngine(
             return
         }
 
-        // Once we have reached the Home Screen / Adventure Hub navigation phase, DO NOT rapid-tap
-        // the safe dead-zone (wait cleanly for 追憶書庫 / LIBRARY_HEADER to finish loading).
-        if (postQuestNavStarted) {
+        // Once we have reached the Home Screen / Adventure Hub navigation phase, OR right after
+        // tapping an EX give-up button while waiting for a 2nd/3rd confirmation modal to fade in,
+        // DO NOT rapid-tap the safe dead-zone (prevents outside taps from cancelling EX modals).
+        if (postQuestNavStarted || now < extraChanceSafeTapHoldUntilMs) {
             return
         }
 
@@ -1432,6 +1572,7 @@ class AutomationEngine(
         currentRunAborted = false
         awaitingGiveUpConfirm = false
         awaitingStaminaConfirm = false
+        clearExtraChanceState()
         currentTurnCount = 0
 
         publishTelemetry(now)
@@ -1476,6 +1617,12 @@ class AutomationEngine(
         lastActionAtMs = now
     }
 
+    private fun clearExtraChanceState() {
+        extraChanceConfirmUntilMs = 0L
+        extraChanceSafeTapHoldUntilMs = 0L
+        extraChanceConfirmCount = 0
+    }
+
     private fun tapPoint(id: TapPointId): NormalizedPoint =
         tapPointsProvider()[id] ?: id.defaultPoint
 
@@ -1496,10 +1643,13 @@ class AutomationEngine(
         currentRunAborted = false
         awaitingStaminaConfirm = false
         awaitingStaminaOk = false
-        awaitingGoldenBellConfirm = false
-        awaitingGoldenBellOk = false
+        goldenBellStage = 0
+        goldenBellStageEnteredAtMs = 0L
+        lastGoldenBellAttemptAtMs = 0L
+        lastBadgeSnapshot = emptyList()
+        consecutiveStationaryBadgeFrames = 0
         awaitingGiveUpConfirm = false
-        awaitingExtraChanceConfirm = false
+        clearExtraChanceState()
         helperSelectAttempt = 0
         currentTurnCount = 0
         expectedSlot = 1
@@ -1584,11 +1734,21 @@ class AutomationEngine(
         const val HOME_SHORTCUT_HOLD_MS = 1500L
         const val HOME_HUB_NAV_COOLDOWN_MS = 900L
         const val HIGH_MOTION_COMBO_DELTA = 12.0f
+        const val HIGH_MOTION_TRIMMED_DELTA = 7.5f
+        const val EXTREME_COMBO_DELTA = 18.0f
+        const val STATIONARY_BADGE_MAX_TRIMMED_DELTA = 9.0f
         const val MISSING_ANCHOR_HANDOFF_FRAMES = 2
         const val MIN_LAUNCH_SETTLE_MS = 1150L
         const val POST_LAUNCH_SETTLE_WAIT_MS = 1150L
         const val AIM_RESAMPLE_MAX_ATTEMPTS = 2
         const val AIM_RESAMPLE_DELAY_MS = 200L
+        const val REQUIRED_STATIONARY_BADGE_FRAMES = 3
+        const val STATIONARY_BADGE_MAX_DRIFT = 0.015
+        const val GOLDEN_BELL_FLOW_TIMEOUT_MS = 18_000L
+        const val GOLDEN_BELL_RETRY_COOLDOWN_MS = 60_000L
+        const val EXTRA_CHANCE_TAP_COOLDOWN_MS = 650L
+        const val EXTRA_CHANCE_SAFE_TAP_HOLD_MS = 1_800L
+        const val EXTRA_CHANCE_CONFIRM_WINDOW_MS = 12_000L
         const val POST_SHOT_VERIFY_STEP_MS = 220L // up to 3 samples (660ms max) with early-exit on motion spike
         const val POST_SHOT_VERIFY_MAX_SAMPLES = 3
         const val CYCLE_FALLBACK_LOW_DIFF_LIMIT = 3
@@ -1612,6 +1772,7 @@ class AutomationEngine(
             TemplateId.BOX_FULL_POPUP,
             TemplateId.INSUFFICIENT_POINTS_POPUP,
             TemplateId.USE_GOLDEN_BELL_BTN,
+            TemplateId.GOLDEN_BELL_ZERO_PT_OPTION,
             TemplateId.CONFIRM_YES_BTN,
             TemplateId.NETWORK_ERROR_RETRY_BTN,
             TemplateId.DATE_CHANGE_POPUP,
@@ -1637,6 +1798,7 @@ class AutomationEngine(
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
+                TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
                 TemplateId.BACK_TO_LIST_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
@@ -1656,6 +1818,7 @@ class AutomationEngine(
                 TemplateId.CLEAR_BANNER,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
+                TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
                 TemplateId.ADVENTURE_LIBRARY_BTN,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
@@ -1751,6 +1914,7 @@ class AutomationEngine(
                 matches[TemplateId.CLEAR_SUMMARY_OK_LEFT]?.matched == true ||
                 matches[TemplateId.MODAL_OK_BTN]?.matched == true ||
                 matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.matched == true ||
+                matches[TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN]?.matched == true ||
                 matches[TemplateId.BACK_TO_LIST_BTN]?.matched == true ||
                 matches[TemplateId.HOME_ADVENTURE_BTN]?.matched == true ||
                 matches[TemplateId.ADVENTURE_LIBRARY_BTN]?.matched == true -> FarmState.POST_QUEST_RESULTS

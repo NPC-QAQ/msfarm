@@ -53,7 +53,11 @@ class VisionEngine(
             TemplateId.MODAL_OK_BTN -> unionRect(expandedRoi, TemplateId.MODAL_OK_BTN.defaultRoi)
             TemplateId.DIFFICULTY_DETAIL_BTN -> unionRect(expandedRoi, TemplateId.DIFFICULTY_DETAIL_BTN.defaultRoi)
             TemplateId.EXTRA_CHANCE_GIVE_UP_BTN -> unionRect(expandedRoi, TemplateId.EXTRA_CHANCE_GIVE_UP_BTN.defaultRoi)
+            TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN -> unionRect(expandedRoi, TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN.defaultRoi)
             TemplateId.CONFIRM_YES_BTN -> unionRect(expandedRoi, TemplateId.CONFIRM_YES_BTN.defaultRoi)
+            TemplateId.INSUFFICIENT_POINTS_POPUP -> unionRect(expandedRoi, TemplateId.INSUFFICIENT_POINTS_POPUP.defaultRoi)
+            TemplateId.USE_GOLDEN_BELL_BTN -> unionRect(expandedRoi, TemplateId.USE_GOLDEN_BELL_BTN.defaultRoi)
+            TemplateId.GOLDEN_BELL_ZERO_PT_OPTION -> unionRect(expandedRoi, TemplateId.GOLDEN_BELL_ZERO_PT_OPTION.defaultRoi)
             else -> expandedRoi
         }
         val searchRect = CoordinateMapper.toPixelRect(searchRoi, fw, fh)
@@ -151,8 +155,15 @@ class VisionEngine(
             tplStats = tplStats
         )
 
-        val colorRejected = colorCheck.rgbDistance > maxColorDistance ||
-            colorCheck.chromaDiff > maxChromaDiff
+        // Forest mist, Volcano heat haze, and Frozen/Blizzard icy frost overlays can tint the bottom
+        // playfield border around TURN_INDICATOR (up to ~0.22 RGB dist at 35% frost); tolerate this
+        // ONLY on TURN_INDICATOR when NCC shape match is very strong (>= 0.90), keeping strict 0.14f
+        // color guardrails untouched on all safety & Orb-adjacent buttons.
+        val allowTintedAnchor = template.id == TemplateId.TURN_INDICATOR && clampedNcc >= 0.90f
+        val effectiveMaxColorDist = if (allowTintedAnchor) max(maxColorDistance, 0.23f) else maxColorDistance
+        val effectiveMaxChromaDiff = if (allowTintedAnchor) max(maxChromaDiff, 0.22f) else maxChromaDiff
+        val colorRejected = colorCheck.rgbDistance > effectiveMaxColorDist ||
+            colorCheck.chromaDiff > effectiveMaxChromaDiff
 
         // Smoothly combine NCC with color distance penalty; if color mismatch is strong, reject.
         val combinedScore = if (colorRejected) {

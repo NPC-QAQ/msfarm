@@ -40,7 +40,9 @@ data class SlingshotDragVector(
  */
 class PlayfieldSettlementTracker(
     private val targetWidth: Int = 120,
-    val stillDeltaThreshold: Float = CombatVision.STILL_DELTA_THRESHOLD
+    val stillDeltaThreshold: Float = CombatVision.STILL_DELTA_THRESHOLD,
+    val trimmedStillDeltaThreshold: Float = CombatVision.TRIMMED_STILL_DELTA_THRESHOLD,
+    val particleMaxMeanDelta: Float = CombatVision.PARTICLE_MAX_MEAN_DELTA
 ) {
     private var previousSample: IntArray? = null
     private var previousFrame: RgbImage? = null
@@ -49,6 +51,9 @@ class PlayfieldSettlementTracker(
         private set
 
     var lastMotionDelta: Float = 255f
+        private set
+
+    var lastTrimmedMotionDelta: Float = 255f
         private set
 
     fun lastFrame(): RgbImage? = previousFrame
@@ -62,12 +67,19 @@ class PlayfieldSettlementTracker(
         if (prev == null || prev.size != sample.size) {
             consecutiveStillFrames = 0
             lastMotionDelta = 255f
+            lastTrimmedMotionDelta = 255f
             return lastMotionDelta
         }
 
         val delta = CombatVision.meanRgbDelta255(prev, sample)
+        val trimmedDelta = CombatVision.trimmedBlockRgbDelta255(prev, sample, keepFraction = 0.70f)
         lastMotionDelta = delta
-        if (delta < stillDeltaThreshold) {
+        lastTrimmedMotionDelta = trimmedDelta
+        // Settled if global mean is low OR the quietest 70% of blocks are still
+        // (ignores drifting Forest leaves, Volcano embers, and blowing snow while blocking combos).
+        val isStill = delta < stillDeltaThreshold ||
+            (trimmedDelta < trimmedStillDeltaThreshold && delta < particleMaxMeanDelta)
+        if (isStill) {
             consecutiveStillFrames++
         } else {
             consecutiveStillFrames = 0
@@ -78,6 +90,7 @@ class PlayfieldSettlementTracker(
     fun reset(keepCurrentFrame: RgbImage? = null) {
         consecutiveStillFrames = 0
         lastMotionDelta = 255f
+        lastTrimmedMotionDelta = 255f
         if (keepCurrentFrame != null) {
             previousSample = CombatVision.samplePlayfieldRgb(keepCurrentFrame, targetWidth)
             previousFrame = keepCurrentFrame
@@ -693,10 +706,44 @@ class CombatVision {
     }
 
     /**
-     * Pixel-level connected-component / horizontal-run detector for Monster Strike "1st/2nd/3rd/4th"
-     * red+white badges over BADGE_PLAYFIELD_ROI (x: 0.008..0.992, y: 0.13..0.75).
+     * Two-pass connected-component / horizontal-run detector for Monster Strike "1st/2nd/3rd/4th"
+     * red+white badges over BADGE_PLAYFIELD_ROI (x: 0.008..0.992, y: 0.095..0.75):
+     * - Pass 1 (strict): fast untinted red+white detector (zero overhead on normal stages).
+     * - Pass 2 (haze-adaptive): triggers automatically only when Pass 1 finds < 4 valid badges
+     *   (Forest green mist/sunbeams, Volcano orange/red heat haze, or Frozen/Blizzard icy cyan/whiteout),
+     *   compensating for ambient RGB tint/luma and matching local G/B contrast jumps across the outline.
      */
     internal fun detectConnectedBadgeComponents(frame: RgbImage): List<DetectedBadge> {
+        val strict = detectConnectedBadgeComponentsPass(frame, hazeMode = false)
+        val validStrictCount = strict.count { b ->
+            (0..3).any { s -> scoreGlyphShifted(b.glyph, cachedBadgeGlyphs[s]) > BADGE_GLYPH_MIN_SCORE }
+        }
+        if (validStrictCount >= 4) {
+            return strict
+        }
+        val haze = detectConnectedBadgeComponentsPass(frame, hazeMode = true)
+        if (haze.isEmpty()) return strict
+        if (strict.isEmpty()) return haze
+
+        val merged = strict.toMutableList()
+        for (hb in haze) {
+            val hbScore = (0..3).maxOf { s -> scoreGlyphShifted(hb.glyph, cachedBadgeGlyphs[s]) }
+            val overlapIdx = merged.indexOfFirst { eb ->
+                hypot((hb.ballNormX - eb.ballNormX).toDouble(), (hb.ballNormY - eb.ballNormY).toDouble()) < 0.05
+            }
+            if (overlapIdx == -1) {
+                merged.add(hb)
+            } else {
+                val ebScore = (0..3).maxOf { s -> scoreGlyphShifted(merged[overlapIdx].glyph, cachedBadgeGlyphs[s]) }
+                if (hbScore > ebScore + 0.05f) {
+                    merged[overlapIdx] = hb
+                }
+            }
+        }
+        return merged
+    }
+
+    private fun detectConnectedBadgeComponentsPass(frame: RgbImage, hazeMode: Boolean): List<DetectedBadge> {
         val w = frame.width
         val h = frame.height
         val off = max(1, w / 270)
@@ -705,6 +752,53 @@ class CombatVision {
         val y0 = max(off, (h * BADGE_PLAYFIELD_ROI.top).toInt())
         val y1 = min(h - 1 - off, (h * BADGE_PLAYFIELD_ROI.bottom).toInt())
         if (x1 <= x0 || y1 <= y0) return emptyList()
+
+        // In haze mode, sample ambient playfield tint (stride 8px) across all biomes:
+        // - Volcano (high ambRedness): raises minHazeRedness so magma never floods red components
+        // - Forest (high ambGreenExcess): raises maxHazeG so green-tinted red text passes
+        // - Frozen/Blizzard (cool ambBlueExcess and/or bright whiteout frost): lifts maxHazeB/maxHazeG
+        //   and relaxes G/B outline jump slightly (strictly gated on ambRedness < 15 so Volcano stays tight).
+        var minHazeRedness = 58
+        var maxHazeG = 95
+        var maxHazeB = 115
+        var minHazeGbJump = 65
+        if (hazeMode) {
+            var sumRedness = 0L
+            var sumGreenExcess = 0L
+            var sumBlueExcess = 0L
+            var sumLuma = 0L
+            var sampleCnt = 0L
+            var sy = y0
+            while (sy < y1) {
+                val rOff = sy * w
+                var sx = x0
+                while (sx < x1) {
+                    val p = frame.pixels[rOff + sx]
+                    val pr = (p ushr 16) and 0xFF
+                    val pg = (p ushr 8) and 0xFF
+                    val pb = p and 0xFF
+                    sumRedness += (pr - max(pg, pb))
+                    sumGreenExcess += (pg - min(pr, pb))
+                    sumBlueExcess += (pb - min(pr, pg))
+                    sumLuma += ((77 * pr + 150 * pg + 29 * pb) ushr 8)
+                    sampleCnt++
+                    sx += 8
+                }
+                sy += 8
+            }
+            if (sampleCnt > 0L) {
+                val ambRedness = max(0, (sumRedness / sampleCnt).toInt())
+                val ambGreenExcess = max(0, (sumGreenExcess / sampleCnt).toInt())
+                val ambBlueExcess = max(0, (sumBlueExcess / sampleCnt).toInt())
+                val ambLuma = (sumLuma / sampleCnt).toInt()
+                val isCoolOrBrightFrost = ambRedness < 15 && (ambBlueExcess > 12 || ambLuma > 135)
+                val frostLift = if (isCoolOrBrightFrost) max(0, (ambLuma - 115) / 2) else 0
+                minHazeRedness = (ambRedness + if (isCoolOrBrightFrost) 50 else 58).coerceIn(48, 130)
+                maxHazeG = (95 + ambGreenExcess + frostLift).coerceAtMost(168)
+                maxHazeB = (115 + (if (ambRedness < 15) ambBlueExcess else 0) + frostLift).coerceAtMost(182)
+                minHazeGbJump = if (isCoolOrBrightFrost) 50 else 65
+            }
+        }
 
         val gapX = max(7, (w * 0.016f).roundToInt())
         val gapY = max(2, (h * 0.004f).toInt())
@@ -727,14 +821,31 @@ class CombatVision {
             val dnOff = (y + off) * w
             var rowCount = 0
             for (x in x0 until x1) {
-                if (isBadgeRed(frame.pixels[rowOff + x])) {
-                    val hasWhite =
-                        isBadgeWhite(frame.pixels[rowOff + x - off]) ||
-                            isBadgeWhite(frame.pixels[rowOff + x + off]) ||
-                            isBadgeWhite(frame.pixels[upOff + x]) ||
-                            isBadgeWhite(frame.pixels[dnOff + x])
-                    if (hasWhite) {
-                        rowXs[rowCount++] = x
+                val px = frame.pixels[rowOff + x]
+                if (!hazeMode) {
+                    if (isBadgeRed(px)) {
+                        val hasWhite =
+                            isBadgeWhite(frame.pixels[rowOff + x - off]) ||
+                                isBadgeWhite(frame.pixels[rowOff + x + off]) ||
+                                isBadgeWhite(frame.pixels[upOff + x]) ||
+                                isBadgeWhite(frame.pixels[dnOff + x])
+                        if (hasWhite) {
+                            rowXs[rowCount++] = x
+                        }
+                    }
+                } else {
+                    val pr = (px ushr 16) and 0xFF
+                    val pg = (px ushr 8) and 0xFF
+                    val pb = px and 0xFF
+                    if (pr > 140 && pg < maxHazeG && pb < maxHazeB && (pr - max(pg, pb)) > minHazeRedness) {
+                        val hasWhite =
+                            isTintedBadgeWhiteNeighbor(frame.pixels[rowOff + x - off], pg, pb, minHazeGbJump) ||
+                                isTintedBadgeWhiteNeighbor(frame.pixels[rowOff + x + off], pg, pb, minHazeGbJump) ||
+                                isTintedBadgeWhiteNeighbor(frame.pixels[upOff + x], pg, pb, minHazeGbJump) ||
+                                isTintedBadgeWhiteNeighbor(frame.pixels[dnOff + x], pg, pb, minHazeGbJump)
+                        if (hasWhite) {
+                            rowXs[rowCount++] = x
+                        }
                     }
                 }
             }
@@ -921,6 +1032,28 @@ class CombatVision {
             if (bw < minW || bw > maxW || bh < minH || bh > maxH) continue
             if (bw.toFloat() / bh.toFloat() < 1.45f) continue
 
+            // In haze mode, adapt per-badge redness threshold from the tight box's p15..p90 spread
+            // so Forest mist, Volcano heat haze, or Frozen whiteout never washes out thin strokes.
+            var adaptiveRedThresh = minHazeRedness
+            if (hazeMode) {
+                val boxRedness = IntArray(bw * bh)
+                var bi = 0
+                for (sy in ty0..ty1) {
+                    val rOff = sy * w
+                    for (sx in tx0..tx1) {
+                        val p = frame.pixels[rOff + sx]
+                        val pr = (p ushr 16) and 0xFF
+                        val pg = (p ushr 8) and 0xFF
+                        val pb = p and 0xFF
+                        boxRedness[bi++] = pr - max(pg, pb)
+                    }
+                }
+                boxRedness.sort()
+                val p15 = boxRedness[(bi * 15 / 100).coerceIn(0, bi - 1)]
+                val p90 = boxRedness[(bi * 90 / 100).coerceIn(0, bi - 1)]
+                adaptiveRedThresh = max(minHazeRedness, p15 + ((p90 - p15) / 2))
+            }
+
             // Extract normalized 24x12 binary red-mask glyph from the tight bounding box
             val glyph = FloatArray(GLYPH_W * GLYPH_H)
             for (gy in 0 until GLYPH_H) {
@@ -934,7 +1067,16 @@ class CombatVision {
                     for (sy in sy0 until sy1) {
                         val rOff = sy * w
                         for (sx in sx0 until sx1) {
-                            if (isBadgeRed(frame.pixels[rOff + sx])) redC++
+                            val p = frame.pixels[rOff + sx]
+                            val isRedPx = if (!hazeMode) {
+                                isBadgeRed(p)
+                            } else {
+                                val pr = (p ushr 16) and 0xFF
+                                val pg = (p ushr 8) and 0xFF
+                                val pb = p and 0xFF
+                                pr > 140 && (pr - max(pg, pb)) >= adaptiveRedThresh
+                            }
+                            if (isRedPx) redC++
                             tot++
                         }
                     }
@@ -1034,6 +1176,23 @@ class CombatVision {
         val mn = min(r, min(g, b))
         // Allow slight warm/cool anti-aliasing from colored arena floors while still rejecting yellow sand/auras
         return mn > 195 && (mx - mn) < 48
+    }
+
+    private fun isTintedBadgeWhiteNeighbor(
+        neighborArgb: Int,
+        redG: Int,
+        redB: Int,
+        minGbJump: Int = 65
+    ): Boolean {
+        val nr = (neighborArgb ushr 16) and 0xFF
+        val ng = (neighborArgb ushr 8) and 0xFF
+        val nb = neighborArgb and 0xFF
+        val nmx = max(nr, max(ng, nb))
+        val nmn = min(nr, min(ng, nb))
+        return nr > 160 && ng > 145 && nb > 125 &&
+            (nmx - nmn) < 115 &&
+            (ng - redG) >= minGbJump &&
+            (nb - redB) >= minGbJump
     }
 
     private fun detectGlowAndChromaAim(frame: RgbImage, expectedSlotIndex: Int?): AllyAimResult? {
@@ -1413,6 +1572,8 @@ class CombatVision {
         }
 
         const val STILL_DELTA_THRESHOLD = 5.5f
+        const val TRIMMED_STILL_DELTA_THRESHOLD = 4.2f
+        const val PARTICLE_MAX_MEAN_DELTA = 10.5f
         const val LAUNCH_SPIKE_THRESHOLD = 9.5f
         const val LAUNCH_MOVED_SPIKE_THRESHOLD = 7.0f
         const val LAUNCH_NO_ACTIVE_SPIKE_THRESHOLD = 11.0f
@@ -1481,6 +1642,34 @@ class CombatVision {
                 sum += abs(a[i] - b[i])
             }
             return sum.toFloat() / a.size.toFloat()
+        }
+
+        /**
+         * Computes the trimmed mean of per-block RGB deltas over the quietest `keepFraction` (default 70%)
+         * of playfield blocks. Drifting Forest leaves, Volcano embers, and blowing snow spike a minority
+         * of blocks, whereas real friendship combos and ball movement light up the majority of the arena.
+         */
+        internal fun trimmedBlockRgbDelta255(a: IntArray, b: IntArray, keepFraction: Float = 0.70f): Float {
+            if (a.size != b.size || a.size < 3) return 255f
+            val blockCount = a.size / 3
+            val deltas = FloatArray(blockCount)
+            var bi = 0
+            var i = 0
+            while (bi < blockCount) {
+                val dr = abs(a[i] - b[i])
+                val dg = abs(a[i + 1] - b[i + 1])
+                val db = abs(a[i + 2] - b[i + 2])
+                deltas[bi] = (dr + dg + db) / 3f
+                bi++
+                i += 3
+            }
+            deltas.sort()
+            val keepCount = (blockCount * keepFraction.coerceIn(0.1f, 1.0f)).toInt().coerceIn(1, blockCount)
+            var sum = 0f
+            for (k in 0 until keepCount) {
+                sum += deltas[k]
+            }
+            return sum / keepCount.toFloat()
         }
     }
 }

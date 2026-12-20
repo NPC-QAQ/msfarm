@@ -534,6 +534,153 @@ class AutomationEngineTest {
     }
 
     @Test
+    fun exStageHandlesChainedDoubleAndTripleConfirmPopupsWithoutStaleDoubleTaps() = runTest {
+        // stepMs = 400ms so we can verify 650ms cooldown blocks stale-frame double-taps AND
+        // 1800ms safe-tap hold suppresses outside rapid taps during popup fade-in!
+        val (engine, dispatcher, matches) = buildHarness(stepMs = 400L)
+        setState(engine, FarmState.POST_QUEST_RESULTS)
+
+        // Popup 1: EXTRA CHANCE! right-side 放棄 (0.69, 0.62)
+        matches().clear()
+        matches() += matched(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN, 0.69f, 0.62f, 0.94f)
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.taps.size)
+        assertEquals(NormalizedPoint(0.69f, 0.62f), dispatcher.taps.last())
+
+        // 400ms later (< 650ms cooldown): stale Popup 1 frame must NOT trigger a second tap!
+        engine.runSingleTick()
+        assertEquals("650ms EX cooldown must block stale-frame double-tap onto 取消", 1, dispatcher.taps.size)
+
+        // 800ms later (> 650ms cooldown), mid-fade empty frame (< 1800ms hold): must NOT rapid-tap dead zone!
+        matches().clear()
+        engine.runSingleTick()
+        assertEquals("Safe-zone rapid-tap must stay suppressed while waiting for 2nd EX confirm", 1, dispatcher.taps.size)
+
+        // Popup 2: "確定要放棄嗎？" left-side 放棄 (0.31, 0.65)
+        matches() += matched(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN, 0.31f, 0.65f, 0.93f)
+        engine.runSingleTick()
+        assertEquals(2, dispatcher.taps.size)
+        assertEquals(NormalizedPoint(0.31f, 0.65f), dispatcher.taps.last())
+
+        // Wait past 650ms cooldown -> Popup 3 (double confirm "真的要放棄嗎？" with 是)
+        matches().clear()
+        engine.runSingleTick() // +400ms (in cooldown)
+        matches() += matched(TemplateId.CONFIRM_YES_BTN, 0.31f, 0.61f, 0.95f)
+        engine.runSingleTick() // +800ms (past cooldown -> taps 是!)
+        assertEquals(3, dispatcher.taps.size)
+        assertEquals(NormalizedPoint(0.31f, 0.61f), dispatcher.taps.last())
+
+        // Even a 4th confirm ("真的要放棄嗎？" with another 是 or final red confirm) still stays active!
+        matches().clear()
+        engine.runSingleTick() // +400ms (in cooldown)
+        matches() += matched(TemplateId.CONFIRM_YES_BTN, 0.31f, 0.61f, 0.95f)
+        engine.runSingleTick() // +800ms -> taps second 是 cleanly!
+        assertEquals(4, dispatcher.taps.size)
+        assertEquals(NormalizedPoint(0.31f, 0.61f), dispatcher.taps.last())
+    }
+
+    @Test
+    fun insufficientPointsAutoUsesGoldenBellZeroPtFlowAndStopsSafelyOnLowConfidence() = runTest {
+        // Case 1: High confidence (>= 0.88) -> taps bottom-right bell -> 全屬性的書庫點數消耗0 -> 是 -> OK -> LIBRARY_LIST
+        val (engine, dispatcher, matches) = buildHarness(
+            settings = AppSettings(autoUseGoldenBell = true),
+            stepMs = 300L
+        )
+        setState(engine, FarmState.SELECT_DIFFICULTY)
+
+        // Step 1: 書庫點數不足 popup with bottom-right Golden Bell button + orange OK button
+        matches().clear()
+        matches() += matched(TemplateId.INSUFFICIENT_POINTS_POPUP, 0.50f, 0.18f, 0.95f)
+        matches() += matched(TemplateId.USE_GOLDEN_BELL_BTN, 0.79f, 0.81f, 0.94f)
+        matches() += matched(TemplateId.MODAL_OK_BTN, 0.50f, 0.81f, 0.96f)
+        engine.runSingleTick()
+        assertEquals("Must tap bottom-right Golden Bell, NOT OK", NormalizedPoint(0.79f, 0.81f), dispatcher.taps.last())
+
+        // Step 2: Golden Bell picker -> tap 全屬性的書庫點數消耗0
+        matches().clear()
+        matches() += matched(TemplateId.GOLDEN_BELL_ZERO_PT_OPTION, 0.50f, 0.44f, 0.93f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.50f, 0.44f), dispatcher.taps.last())
+
+        // Step 3: Confirmation modal -> tap 是
+        matches().clear()
+        matches() += matched(TemplateId.CONFIRM_YES_BTN, 0.31f, 0.61f, 0.95f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.31f, 0.61f), dispatcher.taps.last())
+
+        // Step 4: Activated notice -> tap OK -> return to LIBRARY_LIST
+        matches().clear()
+        matches() += matched(TemplateId.MODAL_OK_BTN, 0.50f, 0.63f, 0.95f)
+        engine.runSingleTick()
+        assertEquals(NormalizedPoint(0.50f, 0.63f), dispatcher.taps.last())
+        assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
+
+        // Case 2: Low confidence (< 0.88) on USE_GOLDEN_BELL_BTN -> must STOP cleanly without tapping bell
+        val (engine2, dispatcher2, matches2) = buildHarness(
+            settings = AppSettings(autoUseGoldenBell = true),
+            stepMs = 300L
+        )
+        setState(engine2, FarmState.SELECT_DIFFICULTY)
+        matches2() += matched(TemplateId.INSUFFICIENT_POINTS_POPUP, 0.50f, 0.18f, 0.95f)
+        matches2() += matched(TemplateId.USE_GOLDEN_BELL_BTN, 0.79f, 0.81f, 0.85f)
+        engine2.runSingleTick()
+        assertEquals(FarmState.STOPPED, engine2.snapshot.value.state)
+        assertTrue("Must never tap low-confidence Golden Bell button", dispatcher2.taps.isEmpty())
+    }
+
+    @Test
+    fun stationaryAllyBadgesSettleCombatDespiteBreathingGlowAndHeavyBlizzard() = runTest {
+        val dispatcher = FakeDispatcher()
+        val logRepo = LogRepository()
+        // Simulate Frozen heavy diagonal blizzard streaks (~14.6 global mean > 12.0, ~6.0 trimmed70 < 7.5)
+        // on top of pulsing frost (+6 luma) while all 4 ally badges stay stationary -> must fire on tick 4!
+        val blizzardA = buildFourUnitFormationFrame(bgGray = 48)
+        val blizzardB = buildFourUnitFormationFrame(bgGray = 54)
+        val icySnow = (0xFF shl 24) or (180 shl 16) or (210 shl 8) or 235
+        for (y in 160 until 215) {
+            for (x in 40 until 190) {
+                blizzardA.pixels[y * 540 + x] = icySnow
+            }
+            for (x in 340 until 490) {
+                blizzardB.pixels[y * 540 + x] = icySnow
+            }
+        }
+        val launchedFrame = solidPlayfieldFrame(180, 180, 180)
+        val frames = ArrayDeque<RgbImage>().apply {
+            addLast(blizzardA) // tick 1: baseline badges snapshot
+            addLast(blizzardB) // tick 2: stationary #1
+            addLast(blizzardA) // tick 3: stationary #2
+            addLast(blizzardB) // tick 4: stationary #3 -> FIRES without stalling on 12.0 combo check!
+            addLast(launchedFrame) // post-shot spike + badge gone -> confirmed!
+        }
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { if (frames.isNotEmpty()) frames.removeFirst() else launchedFrame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> mapOf(matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)) },
+            logRepository = logRepo,
+            clockMs = {
+                nowMs += 180L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(7)
+        )
+        setState(engine, FarmState.IN_COMBAT)
+
+        repeat(3) {
+            engine.runSingleTick()
+            assertEquals(0, dispatcher.slingshots.size)
+        }
+        engine.runSingleTick()
+        assertEquals("Stationary badges under heavy blizzard should fire on 4th tick (~720ms)", 1, dispatcher.slingshots.size)
+        assertEquals(1, engine.snapshot.value.currentTurnCount)
+    }
+
+    @Test
     fun unlimitedMaxRunsZeroDoesNotStopAfterThirtyClears() = runTest {
         val (engine, _, matches) = buildHarness(settings = AppSettings(maxRuns = 0), stepMs = 300L)
         val completedField = AutomationEngine::class.java.getDeclaredField("completedRuns").apply { isAccessible = true }

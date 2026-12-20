@@ -148,9 +148,9 @@ enum class TemplateId(
     ),
     INSUFFICIENT_POINTS_POPUP(
         "書庫點數不足彈窗",
-        "框選「書庫點數不足」提示視窗（偵測到自動結束）",
+        "框選「書庫點數不足」標題文字（偵測到後自動使用任選鈴或安全停止）",
         TemplateCategory.SAFETY_GUARDRAILS,
-        NormalizedRect(0.12f, 0.20f, 0.88f, 0.60f)
+        NormalizedRect(0.15f, 0.10f, 0.85f, 0.45f)
     ),
     FRIEND_REQUEST_CANCEL_BTN(
         "好友申請「取消 / 不申請」",
@@ -170,7 +170,7 @@ enum class TemplateId(
         "確認彈窗「是 / 回復」",
         "框選放棄、退出冒險或使用體力罐二次確認的「是」按鈕",
         TemplateCategory.AUXILIARY,
-        NormalizedRect(0.12f, 0.48f, 0.92f, 0.82f)
+        NormalizedRect(0.10f, 0.44f, 0.92f, 0.86f)
     ),
     BACK_TO_LIST_BTN(
         "回到冒險列表按鈕",
@@ -233,10 +233,16 @@ enum class TemplateId(
         NormalizedRect(0.22f, 0.34f, 0.78f, 0.60f)
     ),
     USE_GOLDEN_BELL_BTN(
-        "使用任選鈴按鈕（2 小時 0 pt）",
-        "框選書庫點數不足時的「任選鈴」按鈕（高信心安全護欄，絕不點寶珠）",
+        "點數不足右下角「任選鈴」按鈕",
+        "只框選右下角任選鈴按鈕左半的金色鈴鐺圖示（勿框到右側動態數量，避免次數減少後失效）",
         TemplateCategory.SAFETY_GUARDRAILS,
-        NormalizedRect(0.08f, 0.10f, 0.92f, 0.85f)
+        NormalizedRect(0.60f, 0.68f, 0.96f, 0.92f)
+    ),
+    GOLDEN_BELL_ZERO_PT_OPTION(
+        "任選鈴「全屬性的書庫點數消耗0」選項",
+        "點擊右下角任選鈴後，框選「全屬性的書庫點數消耗0」按鈕（高信心安全護欄，絕不點寶珠）",
+        TemplateCategory.SAFETY_GUARDRAILS,
+        NormalizedRect(0.08f, 0.18f, 0.92f, 0.82f)
     ),
     CLEAR_SUMMARY_OK_LEFT(
         "結算畫面 OK 左半部（防懸浮列遮擋）",
@@ -252,9 +258,15 @@ enum class TemplateId(
     ),
     EXTRA_CHANCE_GIVE_UP_BTN(
         "EX 追加關卡「放棄」按鈕",
-        "框選過關後跳出「EXTRA CHANCE! 追加關卡」彈窗右側（及二次確認左側）的橘色「放棄」按鈕",
+        "框選過關後跳出「EXTRA CHANCE! 追加關卡」彈窗右側（及二次／三次確認左側）的橘色「放棄」按鈕",
         TemplateCategory.AUXILIARY,
-        NormalizedRect(0.12f, 0.52f, 0.90f, 0.78f)
+        NormalizedRect(0.10f, 0.44f, 0.92f, 0.86f)
+    ),
+    EXTRA_CHANCE_FINAL_CONFIRM_BTN(
+        "EX 再次確認「真的要放棄」按鈕（選配）",
+        "若特殊 EX 關卡跳出不同樣式或顏色的最終放棄確認按鈕（如紅底「放棄」或「確定」），可額外框選此項",
+        TemplateCategory.AUXILIARY,
+        NormalizedRect(0.10f, 0.44f, 0.92f, 0.86f)
     );
 
     val isRequiredCore: Boolean get() = category == TemplateCategory.REQUIRED_CORE
