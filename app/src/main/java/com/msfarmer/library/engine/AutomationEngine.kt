@@ -3,11 +3,9 @@ package com.msfarmer.library.engine
 import com.msfarmer.library.accessibility.GestureDispatcher
 import com.msfarmer.library.data.LogRepository
 import com.msfarmer.library.model.AppSettings
-import com.msfarmer.library.model.CombatAimingStrategy
 import com.msfarmer.library.model.DifficultyRoutingMode
 import com.msfarmer.library.model.EngineSnapshot
 import com.msfarmer.library.model.FarmState
-import com.msfarmer.library.model.HelperSelectionMode
 import com.msfarmer.library.model.LibraryViewMode
 import com.msfarmer.library.model.MatchResult
 import com.msfarmer.library.model.NormalizedPoint
@@ -123,13 +121,7 @@ class AutomationEngine(
     private var awaitingGoldenBellOk: Boolean = false
     private var awaitingGiveUpConfirm: Boolean = false
     private var awaitingExtraChanceConfirm: Boolean = false
-    private var retireStage: Int = 0 // 0=none, 1=menu tapped, 2=retire tapped
-    private var selfHelperTabTapped: Boolean = false
     private var helperSelectAttempt: Int = 0
-
-    // Bell Sprint Mode (60-minute countdown)
-    private var bellSprintEndsAtMs: Long = 0L
-    private var bellSprintActive: Boolean = false
 
     fun start(scope: CoroutineScope) {
         if (loopJob?.isActive == true) {
@@ -162,22 +154,6 @@ class AutomationEngine(
                 sleeper(remaining)
             }
         }
-    }
-
-    fun toggleBellSprint(): Boolean {
-        setBellSprint(!bellSprintActive)
-        return bellSprintActive
-    }
-
-    fun setBellSprint(enabled: Boolean) {
-        bellSprintActive = enabled
-        bellSprintEndsAtMs = if (enabled) clockMs() + BELL_SPRINT_DURATION_MS else 0L
-        logRepository.append(
-            currentState,
-            if (enabled) "已啟動「任選鈴」60 分鐘衝刺模式（180ms 極速輪詢＋自動體力罐）"
-            else "已關閉「任選鈴」衝刺模式"
-        )
-        publishTelemetry(clockMs())
     }
 
     fun clearSessionBlacklist() {
@@ -247,7 +223,7 @@ class AutomationEngine(
         return when (currentState) {
             FarmState.POST_QUEST_RESULTS -> POST_QUEST_POLL_MS
             FarmState.IN_COMBAT -> COMBAT_POLL_MS
-            else -> if (bellSprintActive) BELL_SPRINT_MENU_POLL_MS else MENU_POLL_MS
+            else -> MENU_POLL_MS
         }
     }
 
@@ -258,14 +234,6 @@ class AutomationEngine(
         if (dispatcher == null || !dispatcher.isReady()) {
             pauseWithAlert("無障礙服務未就緒", "請先開啟無障礙手勢服務後再繼續")
             return
-        }
-
-        // Check Bell Sprint countdown expiration
-        if (bellSprintActive && now >= bellSprintEndsAtMs) {
-            bellSprintActive = false
-            bellSprintEndsAtMs = 0L
-            logRepository.append(currentState, "任選鈴 60 分鐘衝刺時間已結束，自動切回一般模式", "WARN")
-            onAlert("任選鈴衝刺結束", "60 分鐘倒數結束！本次已完成 $completedRuns 場（約 $estimatedOrbs 顆寶珠）")
         }
 
         val frame = frameProvider()
@@ -293,7 +261,7 @@ class AutomationEngine(
         }
 
         // Fast menu responsiveness: minimal debounce only so we don't double-tap same frame
-        val minDebounce = if (bellSprintActive) 120L else 160L
+        val minDebounce = 140L
         if (currentState != FarmState.IN_COMBAT &&
             currentState != FarmState.POST_QUEST_RESULTS &&
             now - lastActionAtMs < minDebounce
@@ -376,7 +344,6 @@ class AutomationEngine(
                 performTap(dispatcher, NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY), settings, now, "確認使用任選鈴（開啟 2 小時 0 pt 免費遊玩）")
                 awaitingGoldenBellConfirm = false
                 awaitingGoldenBellOk = true
-                setBellSprint(true)
                 return true
             }
         }
@@ -467,7 +434,7 @@ class AutomationEngine(
             return
         }
         if (matches[TemplateId.HELPER_SCREEN_HEADER]?.matched == true) {
-            selfHelperTabTapped = false
+            helperSelectAttempt = 0
             transitionTo(FarmState.SELECT_HELPER, "偵測到選擇幫手畫面")
             return
         }
@@ -478,8 +445,7 @@ class AutomationEngine(
         // Only treat DIFFICULTY_DETAIL_BTN as a library difficulty drawer when LIBRARY_HEADER is ALSO
         // visible — prevents accidentally entering Event Quest (活動冒險) rows that share the cyan 詳情 icon!
         if (matches[TemplateId.LIBRARY_HEADER]?.matched == true &&
-            (matches[TemplateId.DIFFICULTY_DETAIL_BTN]?.matched == true ||
-                matches[TemplateId.DIFFICULTY_BTN]?.matched == true)
+            matches[TemplateId.DIFFICULTY_DETAIL_BTN]?.matched == true
         ) {
             transitionTo(FarmState.SELECT_DIFFICULTY, "偵測到難易度抽屜（優先於書庫列表）")
             handleSelectDifficulty(frame, templates, matches, settings, dispatcher, now)
@@ -552,21 +518,6 @@ class AutomationEngine(
         dispatcher: GestureDispatcher,
         now: Long
     ) {
-        // ★5以下限制 auto-skip & blacklist
-        if (settings.skipStar5Restricted && matches[TemplateId.STAR5_RESTRICTION_BADGE]?.matched == true) {
-            blacklistCurrentQuest("★5以下限制")
-            val cancelBtn = matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.takeIf { it.matched }
-                ?: matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
-            val cancelPt = if (cancelBtn != null) {
-                NormalizedPoint(cancelBtn.centerNormX, cancelBtn.centerNormY)
-            } else {
-                NormalizedPoint(0.15f, 0.12f) // top-left back / close drawer
-            }
-            performTap(dispatcher, cancelPt, settings, now, "略過 ★5以下限制關卡並返回列表")
-            transitionTo(FarmState.LIBRARY_LIST, "已將 ★5以下限制關卡加入黑名單")
-            return
-        }
-
         if (matches[TemplateId.SOLO_PLAY_BTN]?.matched == true) {
             transitionTo(FarmState.SELECT_MODE, "進入遊玩方式選擇")
             return
@@ -576,26 +527,12 @@ class AutomationEngine(
             return
         }
         if (matches[TemplateId.HELPER_SCREEN_HEADER]?.matched == true) {
-            selfHelperTabTapped = false
             helperSelectAttempt = 0
             transitionTo(FarmState.SELECT_HELPER, "進入選擇幫手")
             return
         }
 
-        val pickLowest = when (settings.difficultyRoutingMode) {
-            DifficultyRoutingMode.AUTO_SMART -> {
-                val alreadyCleared = matches[TemplateId.CLEARED_STAMP]?.matched == true
-                if (alreadyCleared) {
-                    logRepository.append(currentState, "AUTO_SMART：偵測到「過關！」→ 選擇最低難度省體省點數")
-                    true
-                } else {
-                    logRepository.append(currentState, "AUTO_SMART：未過關新關卡 → 選擇最高難度一次全破")
-                    false
-                }
-            }
-            DifficultyRoutingMode.HIGHEST_FIRST -> false
-            DifficultyRoutingMode.LOWEST_FIRST -> true
-        }
+        val pickLowest = settings.difficultyRoutingMode == DifficultyRoutingMode.LOWEST_FIRST
 
         // Universal difficulty row matching via cyan 詳情 button (works for 究極/極/上級/中級)
         val detailTpl = templates[TemplateId.DIFFICULTY_DETAIL_BTN]
@@ -642,7 +579,6 @@ class AutomationEngine(
             return
         }
         if (matches[TemplateId.HELPER_SCREEN_HEADER]?.matched == true) {
-            selfHelperTabTapped = false
             helperSelectAttempt = 0
             transitionTo(FarmState.SELECT_HELPER, "進入選擇幫手")
             return
@@ -661,9 +597,7 @@ class AutomationEngine(
 
         // Self-healing: if SOLO_PLAY_BTN doesn't appear within 3.5s, recover to the actual visible menu screen
         if (now - stateEnteredAtMs >= MENU_SELF_HEAL_MS) {
-            if (matches[TemplateId.DIFFICULTY_DETAIL_BTN]?.matched == true ||
-                matches[TemplateId.DIFFICULTY_BTN]?.matched == true
-            ) {
+            if (matches[TemplateId.DIFFICULTY_DETAIL_BTN]?.matched == true) {
                 transitionTo(FarmState.SELECT_DIFFICULTY, "單人遊玩按鈕未出現，返回難易度抽屜重試")
             } else if (matches[TemplateId.LIBRARY_HEADER]?.matched == true) {
                 transitionTo(FarmState.LIBRARY_LIST, "單人遊玩按鈕未出現，返回書庫列表重試")
@@ -702,8 +636,7 @@ class AutomationEngine(
 
         val lowStamina = matches[TemplateId.LOW_STAMINA_POPUP]
         if (lowStamina != null && lowStamina.matched) {
-            val effectiveStaminaMode = if (bellSprintActive) StaminaMode.USE_STAMINA_MIN else settings.staminaMode
-            if (effectiveStaminaMode == StaminaMode.USE_STAMINA_MIN) {
+            if (settings.staminaMode == StaminaMode.USE_STAMINA_MIN) {
                 val staminaMinBtn = matches[TemplateId.USE_STAMINA_MIN_BTN]
                 // HARD GUARDRAIL: Only tap 體力罐 with high confidence >= 0.88. NEVER tap 寶珠!
                 if (staminaMinBtn != null && staminaMinBtn.matched && staminaMinBtn.score >= STAMINA_MIN_HIGH_CONFIDENCE) {
@@ -729,7 +662,6 @@ class AutomationEngine(
         if (matches[TemplateId.HELPER_SCREEN_HEADER]?.matched == true) {
             awaitingStaminaConfirm = false
             awaitingStaminaOk = false
-            selfHelperTabTapped = false
             helperSelectAttempt = 0
             transitionTo(FarmState.SELECT_HELPER, "通過出擊前檢查，進入選擇幫手")
             return
@@ -830,7 +762,6 @@ class AutomationEngine(
         currentRunEnteredCombat = true
         currentRunAborted = false
         awaitingGiveUpConfirm = false
-        retireStage = 0
         helperSelectAttempt = 0
         currentTurnCount = 0
         expectedSlot = 1
@@ -855,30 +786,19 @@ class AutomationEngine(
         frameDiff: Float,
         now: Long
     ) {
-        // Priority 1: Confirm Give Up / Auto-Retire confirmation dialog
-        if (awaitingGiveUpConfirm || retireStage == 2) {
+        // Priority 1: Confirm Give Up dialog
+        if (awaitingGiveUpConfirm) {
             val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
             if (confirmYes != null && confirmYes.matched) {
-                performTap(dispatcher, NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY), settings, now, "確認放棄 / 退出冒險")
+                performTap(dispatcher, NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY), settings, now, "確認放棄冒險")
                 awaitingGiveUpConfirm = false
-                retireStage = 0
                 currentRunAborted = true
-                transitionTo(FarmState.POST_QUEST_RESULTS, "已退關，返回書庫列表")
+                transitionTo(FarmState.POST_QUEST_RESULTS, "已放棄，返回書庫列表")
                 return
             }
         }
 
-        // Priority 2: Auto-Retire step 2 (tap RETIRE_QUEST_BTN inside battle menu)
-        if (retireStage == 1) {
-            val retireBtn = matches[TemplateId.RETIRE_QUEST_BTN]
-            if (retireBtn != null && retireBtn.matched) {
-                performTap(dispatcher, NormalizedPoint(retireBtn.centerNormX, retireBtn.centerNormY), settings, now, "點擊「退出冒險」")
-                retireStage = 2
-                return
-            }
-        }
-
-        // Priority 3: Defeat / Continue popup -> STRICTLY tap GIVE_UP_BTN, NEVER continue with Orbs
+        // Priority 2: Defeat / Continue popup -> STRICTLY tap GIVE_UP_BTN, NEVER continue with Orbs
         val continuePopup = matches[TemplateId.CONTINUE_POPUP]
         val giveUpBtn = matches[TemplateId.GIVE_UP_BTN]
         if ((continuePopup != null && continuePopup.matched) || (giveUpBtn != null && giveUpBtn.matched)) {
@@ -911,23 +831,17 @@ class AutomationEngine(
             return
         }
 
-        // Priority 5: Anti-Time-Sink Bailout (Max Turns or Max Seconds)
+        // Priority 5: Anti-Time-Sink Bailout (Max Turns or Max Seconds) -> cleanly pause + alert
         val elapsedSec = ((now - questStartedAtMs) / 1000L).toInt()
-        if (retireStage == 0 && (currentTurnCount >= settings.maxTurnsPerQuest || elapsedSec >= settings.maxSecondsPerQuest)) {
+        if (currentTurnCount >= settings.maxTurnsPerQuest || elapsedSec >= settings.maxSecondsPerQuest) {
             val reason = if (currentTurnCount >= settings.maxTurnsPerQuest) {
                 "超過回合上限 ($currentTurnCount/${settings.maxTurnsPerQuest})"
             } else {
                 "超過時間上限 (${elapsedSec}s/${settings.maxSecondsPerQuest}s)"
             }
             blacklistCurrentQuest(reason)
-            val menuBtn = matches[TemplateId.BATTLE_MENU_BTN]
-            if (menuBtn != null && menuBtn.matched) {
-                performTap(dispatcher, NormalizedPoint(menuBtn.centerNormX, menuBtn.centerNormY), settings, now, "觸發自動退關 ($reason) → 點擊 MENU")
-                retireStage = 1
-                currentRunAborted = true
-            } else {
-                pauseWithAlert("超時未偵測到 MENU", "關卡已 $reason，但未擷取戰鬥 MENU 按鈕，已自動暫停")
-            }
+            currentRunAborted = true
+            pauseWithAlert("關卡超時已暫停", "關卡已 $reason，已自動加入黑名單並暫停")
             return
         }
 
@@ -939,7 +853,7 @@ class AutomationEngine(
             matches[TemplateId.CLEAR_BANNER]?.matched == true ||
             matches[TemplateId.RESULT_OK_BTN]?.matched == true
 
-        if (!inBattle || retireStage != 0 || interruptPresent) {
+        if (!inBattle || interruptPresent) {
             playfieldSettlement.reset()
             // Instant IN_COMBAT -> POST_QUEST_RESULTS handoff:
             // Once at least 1 shot has been fired, if both battle anchors vanish for 2 consecutive
@@ -948,7 +862,7 @@ class AutomationEngine(
                 matches[TemplateId.GIVE_UP_BTN]?.matched != true &&
                 matches[TemplateId.NETWORK_ERROR_RETRY_BTN]?.matched != true &&
                 matches[TemplateId.LIBRARY_HEADER]?.matched != true
-            if (!inBattle && currentTurnCount >= 1 && retireStage == 0 && noBlockingScreen) {
+            if (!inBattle && currentTurnCount >= 1 && noBlockingScreen) {
                 consecutiveMissingBattleAnchorFrames++
                 if (consecutiveMissingBattleAnchorFrames >= MISSING_ANCHOR_HANDOFF_FRAMES) {
                     consecutiveMissingBattleAnchorFrames = 0
@@ -1016,23 +930,11 @@ class AutomationEngine(
             expectedSlotIndex = expectedSlot - 1
         )
 
-        // Auto Strike Shot (SS) when next turn >= ssMinTurn and SS_READY_BADGE matches
-        if (settings.autoUseSS &&
-            (currentTurnCount + 1) >= settings.ssMinTurn &&
-            matches[TemplateId.SS_READY_BADGE]?.matched == true
-        ) {
-            val portraitPt = combatVision.portraitTapPoint(activeSlotIdx)
-            logRepository.append(currentState, "第 ${currentTurnCount + 1} 回合自動發動 SS（角色 ${activeSlotIdx + 1}P）")
-            dispatcher.tap(portraitPt, settings.tapDurationMs)
-            sleeper(SS_ACTIVATE_DELAY_MS)
-        }
-
         var shotFrame = frame
         var shotDecision = selectCombatShotDetailed(shotFrame, settings, expectedSlotIndex = activeSlotIdx)
         // If SMART_ALLY_AIM temporarily missed the active slot's badge (e.g. boss sprite overlap),
         // wait 1 extra poll (180ms) and re-sample once before falling back.
-        if (settings.combatAimingStrategy == CombatAimingStrategy.SMART_ALLY_AIM &&
-            shotDecision.aimResult == null &&
+        if (shotDecision.aimResult == null &&
             consecutiveLowDiffShots < CYCLE_FALLBACK_LOW_DIFF_LIMIT
         ) {
             sleeper(COMBAT_POLL_MS)
@@ -1156,51 +1058,7 @@ class AutomationEngine(
         val pullHeightFrac = CombatVision.DEFAULT_PULL_HEIGHT_FRACTION
         val nextTurn = currentTurnCount + 1
 
-        when (settings.combatAimingStrategy) {
-            CombatAimingStrategy.CYCLE_ANGLES -> {
-                val angle = nextCycleAngle()
-                val drag = combatVision.buildSafeSlingshotForLaunchAngle(
-                    launchAngleDeg = angle,
-                    startX = startX,
-                    startY = startY,
-                    pullDistance = pullHeightFrac,
-                    screenWidth = frame.width,
-                    screenHeight = frame.height
-                )
-                return ShotDecision(drag = drag, mode = "FALLBACK", confidence = 0f, aimResult = null)
-            }
-            CombatAimingStrategy.FIXED_OPENING_THEN_SMART -> {
-                if (nextTurn == 1) {
-                    val drag = combatVision.buildSafeSlingshotForLaunchAngle(
-                        launchAngleDeg = settings.turn1OpeningAngleDeg.toDouble(),
-                        startX = startX,
-                        startY = startY,
-                        pullDistance = pullHeightFrac,
-                        screenWidth = frame.width,
-                        screenHeight = frame.height
-                    )
-                    return ShotDecision(drag = drag, mode = "FIXED", confidence = 1f, aimResult = null)
-                }
-                if (nextTurn == 2) {
-                    val drag = combatVision.buildSafeSlingshotForLaunchAngle(
-                        launchAngleDeg = settings.turn2OpeningAngleDeg.toDouble(),
-                        startX = startX,
-                        startY = startY,
-                        pullDistance = pullHeightFrac,
-                        screenWidth = frame.width,
-                        screenHeight = frame.height
-                    )
-                    return ShotDecision(drag = drag, mode = "FIXED", confidence = 1f, aimResult = null)
-                }
-            }
-            CombatAimingStrategy.SMART_ALLY_AIM -> {
-                // Let CombatVision compute the real Turn 1 vector (1P -> 4P with 3.5° micro-tilt)
-                // instead of hardcoding 16° (which flew over 3rd and 4th).
-                // If Turn 1 detection fails below, we fall back to a shallow 7.5° sweep.
-            }
-        }
-
-        // Turn 2+ confidence-gated hybrid aiming
+        // Emergency stuck-turn diagonal sweep fallback after consecutive failed/stalled shots
         if (consecutiveLowDiffShots >= CYCLE_FALLBACK_LOW_DIFF_LIMIT) {
             logRepository.append(currentState, "連續 $CYCLE_FALLBACK_LOW_DIFF_LIMIT 回合畫面無明顯變化，改用對角友情掃場角度脫困")
             consecutiveLowDiffShots = 0
@@ -1243,7 +1101,7 @@ class AutomationEngine(
             return ShotDecision(drag = drag, mode = "SMART", confidence = aim.confidence, aimResult = aim)
         }
 
-        val drag = if (nextTurn == 1 && settings.combatAimingStrategy == CombatAimingStrategy.SMART_ALLY_AIM) {
+        val drag = if (nextTurn == 1) {
             val rad = TURN1_FALLBACK_SWEEP_ANGLE_DEG * kotlin.math.PI / 180.0
             combatVision.buildSafeSlingshotForUnitVector(
                 ux = kotlin.math.cos(rad),
@@ -1553,9 +1411,7 @@ class AutomationEngine(
         currentRunAborted = false
         awaitingGiveUpConfirm = false
         awaitingStaminaConfirm = false
-        retireStage = 0
         currentTurnCount = 0
-        selfHelperTabTapped = false
 
         publishTelemetry(now)
 
@@ -1622,9 +1478,7 @@ class AutomationEngine(
         awaitingGoldenBellOk = false
         awaitingGiveUpConfirm = false
         awaitingExtraChanceConfirm = false
-        retireStage = 0
         helperSelectAttempt = 0
-        selfHelperTabTapped = false
         currentTurnCount = 0
         expectedSlot = 1
         consecutiveLowDiffShots = 0
@@ -1679,7 +1533,6 @@ class AutomationEngine(
         } else {
             0f
         }
-        val remainingBell = if (bellSprintActive) (bellSprintEndsAtMs - now).coerceAtLeast(0L) else 0L
 
         _snapshot.value = _snapshot.value.copy(
             state = currentState,
@@ -1691,8 +1544,6 @@ class AutomationEngine(
             avgClearSeconds = avgClearSec,
             runsPerHour = runsPerHour,
             orbsPerHour = orbsPerHour,
-            bellSprintActive = bellSprintActive,
-            bellSprintRemainingMs = remainingBell,
             blacklistedCount = blacklistedQuestHashes.size,
             topMatches = topMatches,
             lastFrameDiff = frameDiff,
@@ -1701,8 +1552,7 @@ class AutomationEngine(
     }
 
     companion object {
-        const val BELL_SPRINT_MENU_POLL_MS = 100L
-        const val MENU_POLL_MS = 120L
+        const val MENU_POLL_MS = 110L
         const val COMBAT_POLL_MS = 180L
         const val POST_QUEST_POLL_MS = 80L
         const val POST_QUEST_TAP_MIN_MS = 60L
@@ -1719,10 +1569,8 @@ class AutomationEngine(
         const val POST_SHOT_VERIFY_MAX_SAMPLES = 3
         const val CYCLE_FALLBACK_LOW_DIFF_LIMIT = 3
         const val REQUIRED_STILL_FRAMES = 2
-        const val SS_ACTIVATE_DELAY_MS = 250L
         const val RAPID_SKIP_INTERVAL_MS = 90L
         const val COMBAT_IDLE_FORCE_SHOT_MS = 4_500L
-        const val BELL_SPRINT_DURATION_MS = 120L * 60L * 1000L // 2 hours (120 minutes)
 
         const val STAMINA_MIN_HIGH_CONFIDENCE = 0.88f
         const val STAGNANT_FRAME_DIFF = 0.008f
@@ -1754,8 +1602,6 @@ class AutomationEngine(
                 TemplateId.BATTLE_MENU_BTN,
                 TemplateId.CONTINUE_POPUP,
                 TemplateId.GIVE_UP_BTN,
-                TemplateId.RETIRE_QUEST_BTN,
-                TemplateId.SS_READY_BADGE,
                 TemplateId.CLEAR_BANNER,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
                 TemplateId.BACK_TO_LIST_BTN,
@@ -1794,9 +1640,6 @@ class AutomationEngine(
             FarmState.SELECT_DIFFICULTY to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.LIBRARY_HEADER,
                 TemplateId.DIFFICULTY_DETAIL_BTN,
-                TemplateId.DIFFICULTY_BTN,
-                TemplateId.CLEARED_STAMP,
-                TemplateId.STAR5_RESTRICTION_BADGE,
                 TemplateId.SOLO_PLAY_BTN,
                 TemplateId.LOW_STAMINA_POPUP,
                 TemplateId.HELPER_SCREEN_HEADER,
@@ -1809,7 +1652,6 @@ class AutomationEngine(
                 TemplateId.HELPER_SCREEN_HEADER,
                 TemplateId.START_QUEST_BTN,
                 TemplateId.DIFFICULTY_DETAIL_BTN,
-                TemplateId.DIFFICULTY_BTN,
                 TemplateId.LIBRARY_HEADER,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
                 TemplateId.BACK_TO_LIST_BTN
@@ -1825,7 +1667,6 @@ class AutomationEngine(
             )),
             FarmState.SELECT_HELPER to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.HELPER_SCREEN_HEADER,
-                TemplateId.SELF_HELPER_TAB,
                 TemplateId.LOW_STAMINA_POPUP,
                 TemplateId.START_QUEST_BTN,
                 TemplateId.SOLO_PLAY_BTN,
@@ -1895,8 +1736,7 @@ class AutomationEngine(
             matches[TemplateId.START_QUEST_BTN]?.matched == true -> FarmState.CONFIRM_DECK
             matches[TemplateId.HELPER_SCREEN_HEADER]?.matched == true -> FarmState.SELECT_HELPER
             matches[TemplateId.SOLO_PLAY_BTN]?.matched == true -> FarmState.SELECT_MODE
-            matches[TemplateId.DIFFICULTY_DETAIL_BTN]?.matched == true ||
-                matches[TemplateId.DIFFICULTY_BTN]?.matched == true -> FarmState.SELECT_DIFFICULTY
+            matches[TemplateId.DIFFICULTY_DETAIL_BTN]?.matched == true -> FarmState.SELECT_DIFFICULTY
             matches[TemplateId.LIBRARY_HEADER]?.matched == true -> FarmState.LIBRARY_LIST
             else -> null
         }

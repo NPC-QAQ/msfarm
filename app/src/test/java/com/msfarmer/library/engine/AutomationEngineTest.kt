@@ -5,7 +5,6 @@ import com.msfarmer.library.data.LogRepository
 import com.msfarmer.library.model.AppSettings
 import com.msfarmer.library.model.DifficultyRoutingMode
 import com.msfarmer.library.model.FarmState
-import com.msfarmer.library.model.HelperSelectionMode
 import com.msfarmer.library.model.MatchResult
 import com.msfarmer.library.model.NormalizedPoint
 import com.msfarmer.library.model.StaminaMode
@@ -95,36 +94,38 @@ class AutomationEngineTest {
     }
 
     @Test
-    fun autoSmartDifficultyPicksHighestWhenUnclearedAndLowestWhenClearedStampPresent() = runTest {
-        // Case 1: Uncleared (no CLEARED_STAMP) -> highest difficulty (top slot)
+    fun difficultyRoutingPicksHighestOrLowestSlotCleanly() = runTest {
+        // Case 1: HIGHEST_FIRST -> top slot
         val (engine1, dispatcher1, matches1) = buildHarness(
-            settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.AUTO_SMART)
+            settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.HIGHEST_FIRST)
         )
         setState(engine1, FarmState.SELECT_DIFFICULTY)
         matches1().clear()
         engine1.runSingleTick()
         assertEquals(TapPointId.DIFFICULTY_TOP_SLOT.defaultPoint, dispatcher1.taps.last())
 
-        // Case 2: Already cleared (CLEARED_STAMP matched) -> lowest difficulty (bottom slot)
+        // Case 2: LOWEST_FIRST -> bottom slot
         val (engine2, dispatcher2, matches2) = buildHarness(
-            settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.AUTO_SMART)
+            settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.LOWEST_FIRST)
         )
         setState(engine2, FarmState.SELECT_DIFFICULTY)
         matches2().clear()
-        matches2() += matched(TemplateId.CLEARED_STAMP, 0.25f, 0.35f)
         engine2.runSingleTick()
         assertEquals(TapPointId.DIFFICULTY_BOTTOM_SLOT.defaultPoint, dispatcher2.taps.last())
     }
 
     @Test
-    fun turnLimitTriggersAutoRetireSequenceAndBlacklistsQuest() = runTest {
+    fun turnLimitPausesWithAlertAndBlacklistsQuestWithoutTappingMenu() = runTest {
+        val alerts = mutableListOf<Pair<String, String>>()
         val (engine, dispatcher, matchesRef) = buildHarness(
-            settings = AppSettings(maxTurnsPerQuest = 6, maxSecondsPerQuest = 300)
+            settings = AppSettings(maxTurnsPerQuest = 6, maxSecondsPerQuest = 300),
+            alerts = alerts
         )
         // Enter from LIBRARY_LIST so currentQuestHash is recorded
         setState(engine, FarmState.LIBRARY_LIST)
         matchesRef() += matched(TemplateId.LIBRARY_HEADER, 0.5f, 0.1f)
         engine.runSingleTick()
+        val tapsBeforeCombat = dispatcher.taps.size
 
         // Jump into combat at turn limit (turnCount = 6)
         setState(engine, FarmState.IN_COMBAT)
@@ -133,26 +134,15 @@ class AutomationEngineTest {
         val questStartField = AutomationEngine::class.java.getDeclaredField("questStartedAtMs").apply { isAccessible = true }
         questStartField.setLong(engine, 10_000L)
 
-        // Step 1: taps BATTLE_MENU_BTN
+        // Should cleanly pause + alert + blacklist without tapping BATTLE_MENU_BTN
         matchesRef().clear()
         matchesRef() += matched(TemplateId.BATTLE_MENU_BTN, 0.90f, 0.08f)
         engine.runSingleTick()
-        assertEquals(NormalizedPoint(0.90f, 0.08f), dispatcher.taps.last())
+        assertEquals(tapsBeforeCombat, dispatcher.taps.size)
+        assertTrue(engine.snapshot.value.isPaused)
         assertEquals(1, engine.snapshot.value.blacklistedCount)
         assertEquals(1, engine.snapshot.value.skippedQuests)
-
-        // Step 2: taps RETIRE_QUEST_BTN
-        matchesRef().clear()
-        matchesRef() += matched(TemplateId.RETIRE_QUEST_BTN, 0.50f, 0.62f)
-        engine.runSingleTick()
-        assertEquals(NormalizedPoint(0.50f, 0.62f), dispatcher.taps.last())
-
-        // Step 3: taps CONFIRM_YES_BTN
-        matchesRef().clear()
-        matchesRef() += matched(TemplateId.CONFIRM_YES_BTN, 0.70f, 0.65f)
-        engine.runSingleTick()
-        assertEquals(NormalizedPoint(0.70f, 0.65f), dispatcher.taps.last())
-        assertEquals(FarmState.POST_QUEST_RESULTS, engine.snapshot.value.state)
+        assertTrue(alerts.any { it.first.contains("超時") })
     }
 
     @Test
@@ -199,13 +189,12 @@ class AutomationEngineTest {
 
     @Test
     fun staminaGuardrailNeverSpendsOrbsAndEnforcesHighConfidenceForStaminaMin() = runTest {
-        // Low confidence (< 0.88) even in Bell Sprint Mode -> MUST STOP cleanly, zero taps!
+        // Low confidence (< 0.88) -> MUST STOP cleanly, zero taps!
         val alerts = mutableListOf<Pair<String, String>>()
         val (engine, dispatcher, matches) = buildHarness(
             settings = AppSettings(staminaMode = StaminaMode.USE_STAMINA_MIN),
             alerts = alerts
         )
-        engine.setBellSprint(true)
         setState(engine, FarmState.PRE_ENTRY_GUARDRAILS)
         matches() += matched(TemplateId.LOW_STAMINA_POPUP)
         matches() += matched(TemplateId.USE_STAMINA_MIN_BTN, 0.50f, 0.60f, score = 0.86f)
@@ -231,14 +220,9 @@ class AutomationEngineTest {
 
     @Test
     fun adaptivePollingAndSelfHelperFlowWorkAsDesigned() = runTest {
-        val (engine, dispatcher, matches) = buildHarness(
-            settings = AppSettings(helperSelectionMode = HelperSelectionMode.SELF_HELPER_FIRST)
-        )
+        val (engine, dispatcher, matches) = buildHarness()
         setState(engine, FarmState.LIBRARY_LIST)
-        assertEquals(120L, engine.currentPollIntervalMs())
-
-        engine.setBellSprint(true)
-        assertEquals(100L, engine.currentPollIntervalMs())
+        assertEquals(AutomationEngine.MENU_POLL_MS, engine.currentPollIntervalMs())
 
         setState(engine, FarmState.IN_COMBAT)
         assertEquals(180L, engine.currentPollIntervalMs())
@@ -246,7 +230,6 @@ class AutomationEngineTest {
         // Self-helper card is already shown directly at top; taps HELPER_FIRST_SLOT (0.40, 0.51) directly
         setState(engine, FarmState.SELECT_HELPER)
         matches() += matched(TemplateId.HELPER_SCREEN_HEADER, 0.5f, 0.1f)
-        matches() += matched(TemplateId.SELF_HELPER_TAB, 0.75f, 0.20f)
         engine.runSingleTick()
         assertEquals(NormalizedPoint(0.40f, 0.51f), dispatcher.taps.last())
         assertEquals(FarmState.CONFIRM_DECK, engine.snapshot.value.state)
@@ -454,6 +437,7 @@ class AutomationEngineTest {
             addLast(solidPlayfieldFrame(50, 50, 50)) // baseline
             addLast(solidPlayfieldFrame(50, 50, 50)) // still #1
             addLast(solidPlayfieldFrame(50, 50, 50)) // still #2 -> fires!
+            addLast(solidPlayfieldFrame(50, 50, 50)) // resample frame before fallback shot
             addLast(solidPlayfieldFrame(210, 210, 210)) // post-shot sample #1 -> immediate spike!
             addLast(solidPlayfieldFrame(210, 210, 210)) // unused if early-exit works
         }
@@ -461,7 +445,7 @@ class AutomationEngineTest {
         val engine = AutomationEngine(
             frameProvider = { if (frames.isNotEmpty()) frames.removeFirst() else solidPlayfieldFrame(210, 210, 210) },
             templatesProvider = { emptyMap() },
-            settingsProvider = { AppSettings(combatAimingStrategy = com.msfarmer.library.model.CombatAimingStrategy.CYCLE_ANGLES) },
+            settingsProvider = { AppSettings() },
             tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
             gestureDispatcherProvider = { dispatcher },
             frameMatcher = FrameMatcher { _, _, _ -> mapOf(matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f)) },
@@ -482,8 +466,12 @@ class AutomationEngineTest {
 
         assertEquals(1, dispatcher.slingshots.size)
         assertEquals(1, engine.snapshot.value.currentTurnCount)
-        assertEquals("Early-exit must stop after 1st post-shot verification sleep", 1, sleepCalls.size)
-        assertEquals(AutomationEngine.POST_SHOT_VERIFY_STEP_MS, sleepCalls.first())
+        assertEquals(
+            "Early-exit must stop after 1st post-shot verification sleep",
+            1,
+            sleepCalls.count { it == AutomationEngine.POST_SHOT_VERIFY_STEP_MS }
+        )
+        assertEquals(AutomationEngine.POST_SHOT_VERIFY_STEP_MS, sleepCalls.last())
     }
 
     @Test

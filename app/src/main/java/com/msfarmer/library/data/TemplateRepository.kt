@@ -37,9 +37,13 @@ class TemplateRepository(context: Context) {
     fun reloadAll() {
         val loaded = mutableMapOf<TemplateId, CalibratedTemplateMetadata>()
         imageCache.clear()
+        var storedBundledVersion = 0
+        var storedApkUpdateTimeMs = 0L
         if (metadataFile.exists()) {
             runCatching {
                 val root = JSONObject(metadataFile.readText())
+                storedBundledVersion = root.optInt(META_KEY_BUNDLED_VERSION, 0)
+                storedApkUpdateTimeMs = root.optLong(META_KEY_APK_UPDATE_TIME, 0L)
                 for (id in TemplateId.entries) {
                     val obj = (root.optJSONObject(id.name)
                         ?: if (id == TemplateId.IN_BATTLE_ANCHOR) root.optJSONObject("IN_BATTLE_ANCHOR") else null)
@@ -63,19 +67,27 @@ class TemplateRepository(context: Context) {
                 }
             }
         }
+        val currentApkUpdateTimeMs = queryApkLastUpdateTimeMs()
+        val forceRefreshBundled = storedBundledVersion < BUNDLED_ASSET_VERSION ||
+            (currentApkUpdateTimeMs > 0L && currentApkUpdateTimeMs > storedApkUpdateTimeMs)
         var seeded = false
         for ((id, roi) in BUNDLED_DEFAULT_TEMPLATES) {
-            if (id !in loaded) {
+            if (forceRefreshBundled || id !in loaded) {
                 if (seedBundledTemplate(loaded, id, roi)) {
                     seeded = true
                 }
             }
         }
-        if (seeded) {
-            persistMetadata(loaded)
+        if (seeded || forceRefreshBundled) {
+            persistMetadata(loaded, currentApkUpdateTimeMs)
         }
         _metadata.value = loaded
     }
+
+    private fun queryApkLastUpdateTimeMs(): Long = runCatching {
+        @Suppress("DEPRECATION")
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+    }.getOrDefault(0L)
 
     private fun seedBundledTemplate(
         loaded: MutableMap<TemplateId, CalibratedTemplateMetadata>,
@@ -96,6 +108,10 @@ class TemplateRepository(context: Context) {
     }.getOrDefault(false)
 
     companion object {
+        const val BUNDLED_ASSET_VERSION = 2
+        private const val META_KEY_BUNDLED_VERSION = "_bundledAssetVersion"
+        private const val META_KEY_APK_UPDATE_TIME = "_bundledApkUpdateTimeMs"
+
         private val BUNDLED_DEFAULT_TEMPLATES: List<Pair<TemplateId, NormalizedRect>> = listOf(
             // Core navigation & battle templates (8)
             TemplateId.LIBRARY_HEADER to NormalizedRect(0.1630f, 0.1250f, 0.3889f, 0.1688f),
@@ -118,6 +134,8 @@ class TemplateRepository(context: Context) {
             TemplateId.USE_STAMINA_MIN_BTN to NormalizedRect(0.3426f, 0.6854f, 0.6389f, 0.7542f),
             TemplateId.CONFIRM_YES_BTN to NormalizedRect(0.2722f, 0.5917f, 0.3500f, 0.6229f)
         )
+
+        val BUNDLED_TEMPLATE_IDS: Set<TemplateId> = BUNDLED_DEFAULT_TEMPLATES.map { it.first }.toSet()
     }
 
     @Synchronized
@@ -225,8 +243,13 @@ class TemplateRepository(context: Context) {
         persistMetadata(validMeta)
     }
 
-    private fun persistMetadata(map: Map<TemplateId, CalibratedTemplateMetadata>) {
+    private fun persistMetadata(
+        map: Map<TemplateId, CalibratedTemplateMetadata>,
+        apkUpdateTimeMs: Long = queryApkLastUpdateTimeMs()
+    ) {
         val root = JSONObject()
+        root.put(META_KEY_BUNDLED_VERSION, BUNDLED_ASSET_VERSION)
+        root.put(META_KEY_APK_UPDATE_TIME, apkUpdateTimeMs)
         for ((id, meta) in map) {
             val obj = JSONObject()
             obj.put("left", meta.roi.left.toDouble())

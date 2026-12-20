@@ -104,8 +104,6 @@ class AutomationRuntime private constructor(private val appContext: Context) {
         automationEngine.stop(reason)
     }
 
-    fun toggleBellSprint(): Boolean = automationEngine.toggleBellSprint()
-
     fun testMatchNow(id: TemplateId): MatchResult? {
         val frame = screenCaptureManager.captureLatestRgbImage() ?: return null
         val tpl = templateRepository.getVisionTemplate(id) ?: return null

@@ -6,20 +6,8 @@ enum class LibraryViewMode(val labelZh: String, val descZh: String) {
 }
 
 enum class DifficultyRoutingMode(val labelZh: String, val descZh: String) {
-    AUTO_SMART("智慧自動分流（推薦）", "未過關選最高難度一次通關；已出現「過關！」則改選最低難度省體與書庫點數"),
-    HIGHEST_FIRST("固定最高難度優先", "強制選擇最上方難度"),
-    LOWEST_FIRST("固定最低難度優先", "強制選擇最下方難度")
-}
-
-enum class HelperSelectionMode(val labelZh: String, val descZh: String) {
-    SELF_HELPER_FIRST("優先使用自己的角色（推薦）", "點擊「使用自己的角色」分頁，徹底免除好友申請彈窗並確保強友情輸出"),
-    TOP_FRIEND_SLOT("直接選擇首位好友/幫手", "直接點擊列表第一位幫手")
-}
-
-enum class CombatAimingStrategy(val labelZh: String, val descZh: String) {
-    SMART_ALLY_AIM("智慧瞄準隊友（推薦）", "自動偵測場上隊友位置觸發友情技，連續 2 回合卡關自動切換循環角度"),
-    FIXED_OPENING_THEN_SMART("固定開場角度＋智慧瞄準", "第 1、2 回合使用自訂角度開局，第 3 回合起自動瞄準隊友"),
-    CYCLE_ANGLES("6 角度循環彈射", "依序 25°/155°/40°/140°/65°/115° 橫掃清場")
+    HIGHEST_FIRST("最高難度優先（預設）", "選擇最上方難度（如究極／極）一次通關"),
+    LOWEST_FIRST("最低難度優先", "選擇最下方難度省體力與書庫點數")
 }
 
 enum class StaminaMode(val labelZh: String, val descZh: String) {
@@ -35,17 +23,10 @@ enum class RewardSkipSpeed(val intervalMs: Long, val labelZh: String, val descZh
 
 data class AppSettings(
     val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID_5COL,
-    val difficultyRoutingMode: DifficultyRoutingMode = DifficultyRoutingMode.AUTO_SMART,
-    val helperSelectionMode: HelperSelectionMode = HelperSelectionMode.SELF_HELPER_FIRST,
-    val combatAimingStrategy: CombatAimingStrategy = CombatAimingStrategy.SMART_ALLY_AIM,
+    val difficultyRoutingMode: DifficultyRoutingMode = DifficultyRoutingMode.HIGHEST_FIRST,
     val rewardSkipSpeed: RewardSkipSpeed = RewardSkipSpeed.TURBO_90MS,
-    val turn1OpeningAngleDeg: Int = 55,
-    val turn2OpeningAngleDeg: Int = 125,
-    val autoUseSS: Boolean = true,
-    val ssMinTurn: Int = 5,
     val maxTurnsPerQuest: Int = 30,
     val maxSecondsPerQuest: Int = 360,
-    val skipStar5Restricted: Boolean = true,
     val staminaMode: StaminaMode = StaminaMode.USE_STAMINA_MIN,
     val autoUseGoldenBell: Boolean = true,
     val pauseOnBoxFull: Boolean = true,
@@ -58,9 +39,6 @@ data class AppSettings(
     val dragDurationMs: Long = 380L
 ) {
     fun sanitized(): AppSettings = copy(
-        turn1OpeningAngleDeg = ((turn1OpeningAngleDeg % 360) + 360) % 360,
-        turn2OpeningAngleDeg = ((turn2OpeningAngleDeg % 360) + 360) % 360,
-        ssMinTurn = ssMinTurn.coerceIn(1, 20),
         maxTurnsPerQuest = maxTurnsPerQuest.coerceIn(6, 50),
         maxSecondsPerQuest = maxSecondsPerQuest.coerceIn(60, 900),
         maxRuns = maxRuns.coerceIn(1, 200),

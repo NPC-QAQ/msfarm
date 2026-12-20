@@ -11,9 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.msfarmer.library.model.AppSettings
-import com.msfarmer.library.model.CombatAimingStrategy
 import com.msfarmer.library.model.DifficultyRoutingMode
-import com.msfarmer.library.model.HelperSelectionMode
 import com.msfarmer.library.model.LibraryViewMode
 import com.msfarmer.library.model.NormalizedPoint
 import com.msfarmer.library.model.RewardSkipSpeed
@@ -29,15 +27,8 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val LIBRARY_VIEW_MODE = stringPreferencesKey("library_view_mode")
         val DIFFICULTY_ROUTING = stringPreferencesKey("difficulty_routing")
-        val HELPER_MODE = stringPreferencesKey("helper_mode")
-        val AIM_STRATEGY = stringPreferencesKey("aim_strategy")
-        val TURN1_ANGLE = intPreferencesKey("turn1_angle")
-        val TURN2_ANGLE = intPreferencesKey("turn2_angle")
-        val AUTO_USE_SS = booleanPreferencesKey("auto_use_ss")
-        val SS_MIN_TURN = intPreferencesKey("ss_min_turn")
         val MAX_TURNS_PER_QUEST = intPreferencesKey("max_turns_per_quest")
         val MAX_SECONDS_PER_QUEST = intPreferencesKey("max_seconds_per_quest")
-        val SKIP_STAR5 = booleanPreferencesKey("skip_star5")
         val STAMINA_MODE = stringPreferencesKey("stamina_mode")
         val AUTO_USE_GOLDEN_BELL = booleanPreferencesKey("auto_use_golden_bell")
         val REWARD_SKIP_SPEED = stringPreferencesKey("reward_skip_speed")
@@ -72,13 +63,7 @@ class SettingsRepository(private val context: Context) {
             ?: LibraryViewMode.GRID_5COL
         val diff = prefs[Keys.DIFFICULTY_ROUTING]
             ?.let { runCatching { DifficultyRoutingMode.valueOf(it) }.getOrNull() }
-            ?: DifficultyRoutingMode.AUTO_SMART
-        val helper = prefs[Keys.HELPER_MODE]
-            ?.let { runCatching { HelperSelectionMode.valueOf(it) }.getOrNull() }
-            ?: HelperSelectionMode.SELF_HELPER_FIRST
-        val aim = prefs[Keys.AIM_STRATEGY]
-            ?.let { runCatching { CombatAimingStrategy.valueOf(it) }.getOrNull() }
-            ?: CombatAimingStrategy.SMART_ALLY_AIM
+            ?: DifficultyRoutingMode.HIGHEST_FIRST
         val stamina = prefs[Keys.STAMINA_MODE]
             ?.let { runCatching { StaminaMode.valueOf(it) }.getOrNull() }
             ?: StaminaMode.USE_STAMINA_MIN
@@ -89,16 +74,9 @@ class SettingsRepository(private val context: Context) {
         return AppSettings(
             libraryViewMode = viewMode,
             difficultyRoutingMode = diff,
-            helperSelectionMode = helper,
-            combatAimingStrategy = aim,
             rewardSkipSpeed = rewardSkip,
-            turn1OpeningAngleDeg = prefs[Keys.TURN1_ANGLE] ?: 55,
-            turn2OpeningAngleDeg = prefs[Keys.TURN2_ANGLE] ?: 125,
-            autoUseSS = prefs[Keys.AUTO_USE_SS] ?: true,
-            ssMinTurn = prefs[Keys.SS_MIN_TURN] ?: 5,
             maxTurnsPerQuest = (prefs[Keys.MAX_TURNS_PER_QUEST] ?: 30).let { if (it == 12) 30 else it },
             maxSecondsPerQuest = (prefs[Keys.MAX_SECONDS_PER_QUEST] ?: 360).let { if (it == 180) 360 else it },
-            skipStar5Restricted = prefs[Keys.SKIP_STAR5] ?: true,
             staminaMode = stamina,
             autoUseGoldenBell = prefs[Keys.AUTO_USE_GOLDEN_BELL] ?: true,
             pauseOnBoxFull = prefs[Keys.PAUSE_ON_BOX_FULL] ?: true,
@@ -117,15 +95,8 @@ class SettingsRepository(private val context: Context) {
             val next = transform(decodeSettings(prefs)).sanitized()
             prefs[Keys.LIBRARY_VIEW_MODE] = next.libraryViewMode.name
             prefs[Keys.DIFFICULTY_ROUTING] = next.difficultyRoutingMode.name
-            prefs[Keys.HELPER_MODE] = next.helperSelectionMode.name
-            prefs[Keys.AIM_STRATEGY] = next.combatAimingStrategy.name
-            prefs[Keys.TURN1_ANGLE] = next.turn1OpeningAngleDeg
-            prefs[Keys.TURN2_ANGLE] = next.turn2OpeningAngleDeg
-            prefs[Keys.AUTO_USE_SS] = next.autoUseSS
-            prefs[Keys.SS_MIN_TURN] = next.ssMinTurn
             prefs[Keys.MAX_TURNS_PER_QUEST] = next.maxTurnsPerQuest
             prefs[Keys.MAX_SECONDS_PER_QUEST] = next.maxSecondsPerQuest
-            prefs[Keys.SKIP_STAR5] = next.skipStar5Restricted
             prefs[Keys.STAMINA_MODE] = next.staminaMode.name
             prefs[Keys.AUTO_USE_GOLDEN_BELL] = next.autoUseGoldenBell
             prefs[Keys.REWARD_SKIP_SPEED] = next.rewardSkipSpeed.name

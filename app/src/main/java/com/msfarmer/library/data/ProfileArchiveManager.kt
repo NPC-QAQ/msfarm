@@ -2,9 +2,7 @@ package com.msfarmer.library.data
 
 import com.msfarmer.library.model.AppSettings
 import com.msfarmer.library.model.CalibratedTemplateMetadata
-import com.msfarmer.library.model.CombatAimingStrategy
 import com.msfarmer.library.model.DifficultyRoutingMode
-import com.msfarmer.library.model.HelperSelectionMode
 import com.msfarmer.library.model.LibraryViewMode
 import com.msfarmer.library.model.NormalizedPoint
 import com.msfarmer.library.model.NormalizedRect
@@ -109,16 +107,9 @@ object ProfileArchiveManager {
         val settingsObj = JSONObject().apply {
             put("libraryViewMode", s.libraryViewMode.name)
             put("difficultyRoutingMode", s.difficultyRoutingMode.name)
-            put("helperSelectionMode", s.helperSelectionMode.name)
-            put("combatAimingStrategy", s.combatAimingStrategy.name)
             put("rewardSkipSpeed", s.rewardSkipSpeed.name)
-            put("turn1OpeningAngleDeg", s.turn1OpeningAngleDeg)
-            put("turn2OpeningAngleDeg", s.turn2OpeningAngleDeg)
-            put("autoUseSS", s.autoUseSS)
-            put("ssMinTurn", s.ssMinTurn)
             put("maxTurnsPerQuest", s.maxTurnsPerQuest)
             put("maxSecondsPerQuest", s.maxSecondsPerQuest)
-            put("skipStar5Restricted", s.skipStar5Restricted)
             put("staminaMode", s.staminaMode.name)
             put("autoUseGoldenBell", s.autoUseGoldenBell)
             put("pauseOnBoxFull", s.pauseOnBoxFull)
@@ -165,29 +156,21 @@ object ProfileArchiveManager {
         val profileName = root.optString("profileName", "ImportedProfile")
 
         val sObj = root.optJSONObject("settings") ?: JSONObject()
+        // Backward-compatible decode: gracefully ignores removed keys from older .zip profiles
+        // (helperSelectionMode, combatAimingStrategy, turn1/2 angles, autoUseSS, ssMinTurn, skipStar5Restricted)
+        // and maps legacy AUTO_SMART to HIGHEST_FIRST.
         val settings = AppSettings(
             libraryViewMode = sObj.optString("libraryViewMode")
                 .let { runCatching { LibraryViewMode.valueOf(it) }.getOrNull() }
                 ?: LibraryViewMode.GRID_5COL,
             difficultyRoutingMode = sObj.optString("difficultyRoutingMode")
                 .let { runCatching { DifficultyRoutingMode.valueOf(it) }.getOrNull() }
-                ?: DifficultyRoutingMode.AUTO_SMART,
-            helperSelectionMode = sObj.optString("helperSelectionMode")
-                .let { runCatching { HelperSelectionMode.valueOf(it) }.getOrNull() }
-                ?: HelperSelectionMode.SELF_HELPER_FIRST,
-            combatAimingStrategy = sObj.optString("combatAimingStrategy")
-                .let { runCatching { CombatAimingStrategy.valueOf(it) }.getOrNull() }
-                ?: CombatAimingStrategy.SMART_ALLY_AIM,
+                ?: DifficultyRoutingMode.HIGHEST_FIRST,
             rewardSkipSpeed = sObj.optString("rewardSkipSpeed")
                 .let { runCatching { RewardSkipSpeed.valueOf(it) }.getOrNull() }
                 ?: RewardSkipSpeed.TURBO_90MS,
-            turn1OpeningAngleDeg = sObj.optInt("turn1OpeningAngleDeg", 55),
-            turn2OpeningAngleDeg = sObj.optInt("turn2OpeningAngleDeg", 125),
-            autoUseSS = sObj.optBoolean("autoUseSS", true),
-            ssMinTurn = sObj.optInt("ssMinTurn", 5),
             maxTurnsPerQuest = sObj.optInt("maxTurnsPerQuest", 30),
             maxSecondsPerQuest = sObj.optInt("maxSecondsPerQuest", 360),
-            skipStar5Restricted = sObj.optBoolean("skipStar5Restricted", true),
             staminaMode = sObj.optString("staminaMode")
                 .let { runCatching { StaminaMode.valueOf(it) }.getOrNull() }
                 ?: StaminaMode.USE_STAMINA_MIN,

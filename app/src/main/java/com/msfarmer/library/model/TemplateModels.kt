@@ -33,10 +33,10 @@ data class NormalizedRect(
 }
 
 enum class TemplateCategory(val titleZh: String) {
-    REQUIRED_CORE("必要核心模板（7 項 — 啟動前必備）"),
-    EFFICIENCY_BOOSTERS("高效率加速模板（自動分流 / 自角 / SS / 退關）"),
+    REQUIRED_CORE("必要核心模板（6 項 — 啟動前必備）"),
+    EFFICIENCY_BOOSTERS("輔助戰鬥與導航模板"),
     SAFETY_GUARDRAILS("安全護欄模板（體力 / 怪物箱 / 斷線 / 好友）"),
-    AUXILIARY("輔助與進階模板")
+    AUXILIARY("其他選用模板")
 }
 
 enum class TemplateId(
@@ -85,7 +85,7 @@ enum class TemplateId(
     GIVE_UP_BTN(
         "敗北「放棄」按鈕",
         "框選敗北接關視窗中的「放棄」按鈕（絕不點接關）",
-        TemplateCategory.REQUIRED_CORE,
+        TemplateCategory.AUXILIARY,
         NormalizedRect(0.05f, 0.45f, 0.95f, 0.85f)
     ),
 
@@ -334,8 +334,6 @@ data class EngineSnapshot(
     val avgClearSeconds: Float = 0f,
     val runsPerHour: Float = 0f,
     val orbsPerHour: Float = 0f,
-    val bellSprintActive: Boolean = false,
-    val bellSprintRemainingMs: Long = 0L,
     val blacklistedCount: Int = 0,
     val lastReason: String = "",
     val topMatches: List<MatchResult> = emptyList(),

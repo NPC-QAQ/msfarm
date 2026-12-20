@@ -2,9 +2,7 @@ package com.msfarmer.library.data
 
 import com.msfarmer.library.model.AppSettings
 import com.msfarmer.library.model.CalibratedTemplateMetadata
-import com.msfarmer.library.model.CombatAimingStrategy
 import com.msfarmer.library.model.DifficultyRoutingMode
-import com.msfarmer.library.model.HelperSelectionMode
 import com.msfarmer.library.model.NormalizedPoint
 import com.msfarmer.library.model.NormalizedRect
 import com.msfarmer.library.model.StaminaMode
@@ -21,16 +19,9 @@ class ProfileArchiveManagerTest {
     @Test
     fun zipExportImportRoundTripPreservesSettingsTapPointsMetadataAndPngBytes() {
         val originalSettings = AppSettings(
-            difficultyRoutingMode = DifficultyRoutingMode.AUTO_SMART,
-            helperSelectionMode = HelperSelectionMode.SELF_HELPER_FIRST,
-            combatAimingStrategy = CombatAimingStrategy.FIXED_OPENING_THEN_SMART,
-            turn1OpeningAngleDeg = 62,
-            turn2OpeningAngleDeg = 138,
-            autoUseSS = true,
-            ssMinTurn = 6,
+            difficultyRoutingMode = DifficultyRoutingMode.LOWEST_FIRST,
             maxTurnsPerQuest = 15,
             maxSecondsPerQuest = 210,
-            skipStar5Restricted = true,
             staminaMode = StaminaMode.USE_STAMINA_MIN,
             pauseOnBoxFull = true,
             autoRetryNetwork = true,
@@ -93,5 +84,41 @@ class ProfileArchiveManagerTest {
         )
         assertArrayEquals(fakePng1, imported.templatePngBytes[TemplateId.LIBRARY_HEADER])
         assertArrayEquals(fakePng2, imported.templatePngBytes[TemplateId.START_QUEST_BTN])
+    }
+
+    @Test
+    fun legacyProfileJsonWithRemovedKeysDecodesGracefully() {
+        val legacyJson = """
+            {
+              "schemaVersion": 2,
+              "profileName": "LegacyProfile",
+              "settings": {
+                "difficultyRoutingMode": "AUTO_SMART",
+                "helperSelectionMode": "SELF_HELPER_FIRST",
+                "combatAimingStrategy": "FIXED_OPENING_THEN_SMART",
+                "turn1OpeningAngleDeg": 62,
+                "turn2OpeningAngleDeg": 138,
+                "autoUseSS": true,
+                "ssMinTurn": 6,
+                "skipStar5Restricted": true,
+                "maxRuns": 50
+              },
+              "tapPoints": {},
+              "templates": {}
+            }
+        """.trimIndent()
+        val decoded = ProfileArchiveManager.decodeProfileJson(legacyJson, emptyMap())
+        assertEquals("LegacyProfile", decoded.profileName)
+        assertEquals(DifficultyRoutingMode.HIGHEST_FIRST, decoded.settings.difficultyRoutingMode)
+        assertEquals(50, decoded.settings.maxRuns)
+    }
+
+    @Test
+    fun requiredCoreTemplatesCountIsSixAndAllAreBundled() {
+        val requiredCore = TemplateId.entries.filter { it.isRequiredCore }
+        assertEquals(6, requiredCore.size)
+        for (id in requiredCore) {
+            assertEquals(true, id in TemplateRepository.BUNDLED_TEMPLATE_IDS)
+        }
     }
 }

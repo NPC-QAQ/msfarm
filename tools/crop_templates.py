@@ -55,10 +55,10 @@ REQUIRED_CORE_TEMPLATES = (
     "START_QUEST_BTN",
     "TURN_INDICATOR",
     "RESULT_OK_BTN",
-    "GIVE_UP_BTN",
 )
 
 VALID_TEMPLATE_IDS = set(REQUIRED_CORE_TEMPLATES) | {
+    "GIVE_UP_BTN",
     # Efficiency Boosters
     "CLEARED_STAMP",
     "SELF_HELPER_TAB",
@@ -473,7 +473,7 @@ def run_crop_and_package(
             flush=True,
         )
     else:
-        print("[crop_templates] All 7 required core templates are present!", flush=True)
+        print("[crop_templates] All 6 required core templates are present!", flush=True)
     return 0
 
 

@@ -48,11 +48,6 @@ class OverlayService : Service() {
     private var hudParams: WindowManager.LayoutParams? = null
     private var statusText: TextView? = null
     private var playPauseBtn: Button? = null
-    private var bellBtn: Button? = null
-    private var dimmerBtn: Button? = null
-
-    private var oledDimmerView: View? = null
-    private var isDimmerEnabled: Boolean = false
 
     private var calibrationContainer: View? = null
     private var activeCalibrationBitmap: Bitmap? = null
@@ -100,7 +95,7 @@ class OverlayService : Service() {
         val notification = NotificationHelper.buildServiceNotification(
             context = this,
             title = "書庫自動農珠：懸浮控制列",
-            text = "點擊懸浮按鈕可控制農珠、任選鈴衝刺、省電幕或即時擷取模板"
+            text = "點擊懸浮按鈕可控制農珠或即時擷取模板"
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -135,8 +130,8 @@ class OverlayService : Service() {
             }
         }
 
-        // Row 1: Drag handle + live telemetry pill
-        val headerRow = LinearLayout(this).apply {
+        // Compact single-row HUD: drag handle + live status + ▶ 開始 + ■ 停 + 擷取
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -149,19 +144,11 @@ class OverlayService : Service() {
 
         val status = TextView(this).apply {
             text = "[IDLE] | ✓0 | 0/hr | T0"
-            textSize = 11.5f
+            textSize = 11f
             setTextColor(Color.WHITE)
+            setPadding(0, 0, dp(6), 0)
         }
         statusText = status
-        headerRow.addView(dragHandle)
-        headerRow.addView(status)
-        container.addView(headerRow)
-
-        // Row 2: Play/Pause, Stop, Bell Sprint
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(5), 0, 0)
-        }
 
         val playBtn = makeMiniButton("▶ 開始", Color.rgb(46, 125, 50)) {
             val snap = runtime.automationEngine.snapshot.value
@@ -181,44 +168,16 @@ class OverlayService : Service() {
             runtime.stopAutomation()
         }
 
-        val bellToggleBtn = makeMiniButton("🔔 任選鈴", Color.rgb(180, 105, 0)) {
-            val active = runtime.toggleBellSprint()
-            Toast.makeText(
-                this,
-                if (active) "任選鈴 60 分鐘衝刺已開啟！" else "任選鈴衝刺已關閉",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-        bellBtn = bellToggleBtn
-
-        row1.addView(playBtn)
-        row1.addView(stopBtn)
-        row1.addView(bellToggleBtn)
-        container.addView(row1)
-
-        // Row 3: Calibrate, Tap Points, OLED Dimmer
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(5), 0, 0)
-        }
-
         val calibrateBtn = makeMiniButton("擷取", Color.rgb(21, 101, 192)) {
             openTemplateCalibrator(null)
         }
 
-        val tapCalBtn = makeMiniButton("點位", Color.rgb(106, 27, 154)) {
-            openTapPointCalibrator(null)
-        }
-
-        val oledBtn = makeMiniButton("🌙 省電幕", Color.rgb(55, 71, 79)) {
-            toggleOledDimmer()
-        }
-        dimmerBtn = oledBtn
-
-        row2.addView(calibrateBtn)
-        row2.addView(tapCalBtn)
-        row2.addView(oledBtn)
-        container.addView(row2)
+        row.addView(dragHandle)
+        row.addView(status)
+        row.addView(playBtn)
+        row.addView(stopBtn)
+        row.addView(calibrateBtn)
+        container.addView(row)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -232,7 +191,8 @@ class OverlayService : Service() {
             y = dp(84)
         }
 
-        attachDragListener(headerRow, params, container)
+        attachDragListener(dragHandle, params, container)
+        attachDragListener(status, params, container)
         windowManager.addView(container, params)
         hudView = container
         hudParams = params
@@ -249,63 +209,8 @@ class OverlayService : Service() {
                     snap.isPaused -> "▶ 繼續"
                     else -> "⏸ 暫停"
                 }
-
-                bellBtn?.text = if (snap.bellSprintActive) {
-                    val totalSec = (snap.bellSprintRemainingMs / 1000L).coerceAtLeast(0L)
-                    val mm = totalSec / 60L
-                    val ss = totalSec % 60L
-                    "🔔 %02d:%02d".format(mm, ss)
-                } else {
-                    "🔔 任選鈴"
-                }
             }
         }
-    }
-
-    /**
-     * 85% dark click-through OLED Dimmer / Privacy Veil keeping only the tiny floating pill bright.
-     */
-    private fun toggleOledDimmer() {
-        isDimmerEnabled = !isDimmerEnabled
-        if (isDimmerEnabled) {
-            showOledDimmer()
-            dimmerBtn?.text = "☀ 亮屏"
-        } else {
-            removeOledDimmer()
-            dimmerBtn?.text = "🌙 省電幕"
-        }
-    }
-
-    private fun showOledDimmer() {
-        if (oledDimmerView != null) return
-        val veil = View(this).apply {
-            setBackgroundColor(Color.argb(217, 0, 0, 0)) // ~85% opacity black
-        }
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-        // Re-add HUD on top of the veil so the tiny control pill stays bright and interactive
-        val currentHud = hudView
-        val currentHudParams = hudParams
-        windowManager.addView(veil, params)
-        oledDimmerView = veil
-        if (currentHud != null && currentHudParams != null) {
-            runCatching {
-                windowManager.removeView(currentHud)
-                windowManager.addView(currentHud, currentHudParams)
-            }
-        }
-    }
-
-    private fun removeOledDimmer() {
-        oledDimmerView?.let { runCatching { windowManager.removeView(it) } }
-        oledDimmerView = null
     }
 
     private fun openTemplateCalibrator(initialSlot: TemplateId?) {
@@ -314,12 +219,10 @@ class OverlayService : Service() {
             runtime.pauseAutomation("進入按鈕模板擷取")
         }
 
-        // Temporarily hide dimmer & HUD when capturing frame
-        oledDimmerView?.visibility = View.INVISIBLE
+        // Temporarily hide HUD when capturing frame
         hudView?.visibility = View.INVISIBLE
         val bitmap = runtime.screenCaptureManager.captureLatestBitmap()
         hudView?.visibility = View.VISIBLE
-        oledDimmerView?.visibility = View.VISIBLE
 
         if (bitmap == null) {
             Toast.makeText(this, "尚未取得螢幕畫面，請先開啟「螢幕擷取權限」", Toast.LENGTH_LONG).show()
@@ -444,11 +347,9 @@ class OverlayService : Service() {
             runtime.pauseAutomation("進入點擊座標校準")
         }
 
-        oledDimmerView?.visibility = View.INVISIBLE
         hudView?.visibility = View.INVISIBLE
         val bitmap = runtime.screenCaptureManager.captureLatestBitmap()
         hudView?.visibility = View.VISIBLE
-        oledDimmerView?.visibility = View.VISIBLE
         activeCalibrationBitmap = bitmap
 
         val root = FrameLayout(this)
@@ -605,7 +506,6 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         dismissCalibrationOverlay()
-        removeOledDimmer()
         hudView?.let { runCatching { windowManager.removeView(it) } }
         hudView = null
         _isOverlayVisible.value = false

@@ -23,5 +23,6 @@ debug_out/monitor_stall_*.png
 debug_out/after_home_adventure.png
 debug_out/live_clear_*.png
 debug_out/new_emu_check.png
+debug_out/pulled_local_templates/
 test_fixtures/raw/
 test_fixtures/.stop

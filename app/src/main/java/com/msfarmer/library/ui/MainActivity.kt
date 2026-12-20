@@ -87,19 +87,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.msfarmer.library.accessibility.AutoFarmAccessibilityService
 import com.msfarmer.library.capture.ScreenCaptureService
+import com.msfarmer.library.data.TemplateRepository
 import com.msfarmer.library.engine.AutomationRuntime
 import com.msfarmer.library.model.AppSettings
 import com.msfarmer.library.model.CalibratedTemplateMetadata
-import com.msfarmer.library.model.CombatAimingStrategy
 import com.msfarmer.library.model.DifficultyRoutingMode
 import com.msfarmer.library.model.EngineSnapshot
-import com.msfarmer.library.model.HelperSelectionMode
 import com.msfarmer.library.model.LogEntry
 import com.msfarmer.library.model.NormalizedPoint
 import com.msfarmer.library.model.RewardSkipSpeed
 import com.msfarmer.library.model.StaminaMode
 import com.msfarmer.library.model.TapPointId
-import com.msfarmer.library.model.TemplateCategory
 import com.msfarmer.library.model.TemplateId
 import com.msfarmer.library.overlay.OverlayService
 import kotlinx.coroutines.launch
@@ -399,34 +397,26 @@ private fun DashboardScreen(
             }
         }
 
-        // Floating HUD & Bell Sprint Card
+        // Floating HUD Card
         Card {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("懸浮控制面板與任選鈴衝刺", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("懸浮控制面板", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Text(
-                    "核心模板進度：$calibratedRequired / $requiredCount（已擷取總模板：${templates.size}）",
+                    "核心模板進度：$calibratedRequired / $requiredCount（已載入總模板：${templates.size}）",
                     fontSize = 13.sp,
                     color = if (calibratedRequired == requiredCount) Color(0xFF81C784) else Color(0xFFFFB74D)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            if (!overlayGranted) onOpenOverlaySettings()
-                            else if (overlayVisible) OverlayService.stop(context)
-                            else OverlayService.start(context)
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (overlayVisible) "關閉懸浮列" else "開啟懸浮列")
-                    }
-                    OutlinedButton(
-                        onClick = { runtime.toggleBellSprint() },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (snapshot.bellSprintActive) "🔔 關閉任選鈴" else "🔔 任選鈴 1H 衝刺")
-                    }
+                Button(
+                    onClick = {
+                        if (!overlayGranted) onOpenOverlaySettings()
+                        else if (overlayVisible) OverlayService.stop(context)
+                        else OverlayService.start(context)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (overlayVisible) "關閉懸浮列" else "開啟懸浮列")
                 }
             }
         }
@@ -480,7 +470,7 @@ private fun EfficiencySettingsScreen(
         // Difficulty Routing
         Card {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("難易度智慧分流模式", fontWeight = FontWeight.Bold)
+                Text("難易度選擇模式", fontWeight = FontWeight.Bold)
                 DifficultyRoutingMode.entries.forEach { mode ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(
@@ -500,100 +490,12 @@ private fun EfficiencySettingsScreen(
             }
         }
 
-        // Helper Selection
-        Card {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("幫手選擇模式", fontWeight = FontWeight.Bold)
-                HelperSelectionMode.entries.forEach { mode ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = settings.helperSelectionMode == mode,
-                            onClick = {
-                                scope.launch {
-                                    runtime.settingsRepository.updateSettings { it.copy(helperSelectionMode = mode) }
-                                }
-                            }
-                        )
-                        Column {
-                            Text(mode.labelZh, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                            Text(mode.descZh, fontSize = 11.5f.sp, color = Color.LightGray)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Combat Aiming Strategy & Turn 1/2 Angles
-        Card {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("戰鬥瞄準策略（場地安全護欄 y ≤ 0.80）", fontWeight = FontWeight.Bold)
-                CombatAimingStrategy.entries.forEach { strategy ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = settings.combatAimingStrategy == strategy,
-                            onClick = {
-                                scope.launch {
-                                    runtime.settingsRepository.updateSettings { it.copy(combatAimingStrategy = strategy) }
-                                }
-                            }
-                        )
-                        Column {
-                            Text(strategy.labelZh, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                            Text(strategy.descZh, fontSize = 11.5f.sp, color = Color.LightGray)
-                        }
-                    }
-                }
-
-                if (settings.combatAimingStrategy == CombatAimingStrategy.FIXED_OPENING_THEN_SMART) {
-                    Text("第 1 回合 (1P) 開場角度：${settings.turn1OpeningAngleDeg}°", fontSize = 13.sp)
-                    Slider(
-                        value = settings.turn1OpeningAngleDeg.toFloat(),
-                        onValueChange = { v ->
-                            scope.launch {
-                                runtime.settingsRepository.updateSettings { it.copy(turn1OpeningAngleDeg = v.roundToInt()) }
-                            }
-                        },
-                        valueRange = 0f..359f
-                    )
-                    Text("第 2 回合 (2P) 開場角度：${settings.turn2OpeningAngleDeg}°", fontSize = 13.sp)
-                    Slider(
-                        value = settings.turn2OpeningAngleDeg.toFloat(),
-                        onValueChange = { v ->
-                            scope.launch {
-                                runtime.settingsRepository.updateSettings { it.copy(turn2OpeningAngleDeg = v.roundToInt()) }
-                            }
-                        },
-                        valueRange = 0f..359f
-                    )
-                }
-            }
-        }
-
-        // Auto-SS & Bailout & Safety Switches
+        // Bailout & Safety Switches
         Card {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("自動 SS、超時退關與安全護欄", fontWeight = FontWeight.Bold)
+                Text("超時保護與安全護欄", fontWeight = FontWeight.Bold)
 
-                SettingSwitchRow(
-                    title = "自動施放 Strike Shot (SS)",
-                    subtitle = "達到指定回合且頭像顯示 OK! 時自動施放",
-                    checked = settings.autoUseSS,
-                    onCheckedChange = { c ->
-                        scope.launch { runtime.settingsRepository.updateSettings { it.copy(autoUseSS = c) } }
-                    }
-                )
-                if (settings.autoUseSS) {
-                    Text("SS 最低施放回合：第 ${settings.ssMinTurn} 回合起", fontSize = 13.sp)
-                    Slider(
-                        value = settings.ssMinTurn.toFloat(),
-                        onValueChange = { v ->
-                            scope.launch { runtime.settingsRepository.updateSettings { it.copy(ssMinTurn = v.roundToInt()) } }
-                        },
-                        valueRange = 1f..12f
-                    )
-                }
-
-                Text("單關最大回合上限（超過自動退關＋黑名單）：${settings.maxTurnsPerQuest} 回合", fontSize = 13.sp)
+                Text("單關最大回合上限（超過暫停提醒＋黑名單）：${settings.maxTurnsPerQuest} 回合", fontSize = 13.sp)
                 Slider(
                     value = settings.maxTurnsPerQuest.toFloat(),
                     onValueChange = { v ->
@@ -611,14 +513,6 @@ private fun EfficiencySettingsScreen(
                     valueRange = 60f..360f
                 )
 
-                SettingSwitchRow(
-                    title = "自動略過「★5以下限制」關卡",
-                    subtitle = "偵測到後自動加入本次黑名單並跳過",
-                    checked = settings.skipStar5Restricted,
-                    onCheckedChange = { c ->
-                        scope.launch { runtime.settingsRepository.updateSettings { it.copy(skipStar5Restricted = c) } }
-                    }
-                )
                 SettingSwitchRow(
                     title = "怪物箱已滿立即暫停",
                     subtitle = "發出通知提醒整理，絕不點寶珠擴充",
@@ -790,6 +684,26 @@ private fun TemplateProfileManagerScreen(
 ) {
     val context = LocalContext.current
     var testResultBanner by remember { mutableStateOf<String?>(null) }
+    var showOptionalTemplates by remember { mutableStateOf(false) }
+
+    val bundledIds = remember { TemplateRepository.BUNDLED_TEMPLATE_IDS }
+    val activeBundledTemplates = remember {
+        TemplateId.entries.filter { it in bundledIds }
+    }
+    val optionalTemplates = remember {
+        listOf(
+            TemplateId.NETWORK_ERROR_RETRY_BTN,
+            TemplateId.DATE_CHANGE_POPUP,
+            TemplateId.INSUFFICIENT_POINTS_POPUP,
+            TemplateId.USE_GOLDEN_BELL_BTN,
+            TemplateId.FRIEND_REQUEST_CANCEL_BTN,
+            TemplateId.NO_QUESTS_LEFT,
+            TemplateId.GIVE_UP_BTN,
+            TemplateId.CONTINUE_POPUP,
+            TemplateId.BACK_TO_LIST_BTN,
+            TemplateId.CLEAR_BANNER
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -803,7 +717,7 @@ private fun TemplateProfileManagerScreen(
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("多裝置設定檔 (.zip) 匯出／匯入", fontWeight = FontWeight.Bold, color = Color(0xFF81D4FA))
                     Text(
-                        "完整打包所有設定、點位與按鈕模板 PNG，可在模擬器 (720p) 與實體手機 (1080p) 間一鍵切換。",
+                        "APK 已內建全部 18 組校準模板並自動更新；如需手動備份或跨解析度切換，可匯出／匯入 .zip。",
                         fontSize = 12.sp,
                         color = Color.LightGray
                     )
@@ -832,23 +746,64 @@ private fun TemplateProfileManagerScreen(
             }
         }
 
-        TemplateCategory.entries.forEach { category ->
-            item {
+        // Section 1: 18 Active Bundled Templates
+        item {
+            Text(
+                text = "內建啟用模板（${activeBundledTemplates.count { templates.containsKey(it) }} / ${activeBundledTemplates.size} — 核心 + 安全護欄）",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.5f.sp,
+                color = Color(0xFFFFD54F),
+                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+            )
+        }
+        items(activeBundledTemplates, key = { it.name }) { id ->
+            val meta = templates[id]
+            val thumb: Bitmap? = remember(meta?.updatedAtMs) {
+                if (meta != null) runtime.templateRepository.loadThumbnail(id) else null
+            }
+            TemplateSlotCard(
+                id = id,
+                meta = meta,
+                thumbnail = thumb,
+                onCalibrate = {
+                    if (!Settings.canDrawOverlays(context)) {
+                        Toast.makeText(context, "請先允許懸浮視窗權限", Toast.LENGTH_SHORT).show()
+                    } else if (!runtime.screenCaptureManager.isActive.value) {
+                        Toast.makeText(context, "請先啟動螢幕擷取權限", Toast.LENGTH_SHORT).show()
+                    } else {
+                        OverlayService.openCalibrator(context, id)
+                    }
+                },
+                onTestNow = {
+                    val res = runtime.testMatchNow(id)
+                    testResultBanner = if (res == null) {
+                        "測試失敗：請確認已啟動螢幕擷取並擷取 [${id.labelZh}] 模板"
+                    } else {
+                        "[${id.labelZh}] ${if (res.matched) "匹配成功 ✓" else "未匹配 ✗"} | " +
+                            "總分=${"%.3f".format(res.score)} (NCC=${"%.3f".format(res.nccScore)}, 色差=${"%.3f".format(res.colorDistance)})"
+                    }
+                },
+                onDelete = { runtime.templateRepository.deleteTemplate(id) }
+            )
+        }
+
+        // Section 2: Collapsible Optional Templates
+        item {
+            OutlinedButton(
+                onClick = { showOptionalTemplates = !showOptionalTemplates },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+            ) {
+                val configuredOpt = optionalTemplates.count { templates.containsKey(it) }
                 Text(
-                    text = category.titleZh,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.5f.sp,
-                    color = when (category) {
-                        TemplateCategory.REQUIRED_CORE -> Color(0xFFFFD54F)
-                        TemplateCategory.EFFICIENCY_BOOSTERS -> Color(0xFF81C784)
-                        TemplateCategory.SAFETY_GUARDRAILS -> Color(0xFFFF8A65)
-                        TemplateCategory.AUXILIARY -> Color(0xFF90CAF9)
-                    },
-                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                    text = "${if (showOptionalTemplates) "▾" else "▸"} 進階選用模板（選配，$configuredOpt / ${optionalTemplates.size} 已設定）",
+                    fontSize = 13.sp
                 )
             }
-            val group = TemplateId.entries.filter { it.category == category }
-            items(group, key = { it.name }) { id ->
+        }
+        if (showOptionalTemplates) {
+            items(optionalTemplates, key = { it.name }) { id ->
                 val meta = templates[id]
                 val thumb: Bitmap? = remember(meta?.updatedAtMs) {
                     if (meta != null) runtime.templateRepository.loadThumbnail(id) else null
