@@ -308,7 +308,6 @@ class AutomationEngine(
             FarmState.CONFIRM_DECK -> handleConfirmDeck(matches, settings, dispatcher, now)
             FarmState.IN_COMBAT -> handleInCombat(frame, templates, matches, settings, dispatcher, frameDiff, now)
             FarmState.POST_QUEST_RESULTS -> handlePostQuestResults(templates, matches, settings, dispatcher, now)
-            FarmState.WATCHDOG_RECOVERY -> handleWatchdogRecovery(matches, settings, dispatcher, now)
             FarmState.IDLE, FarmState.PAUSED, FarmState.STOPPED -> Unit
         }
     }
@@ -623,7 +622,7 @@ class AutomationEngine(
             blacklistCurrentQuest("★5以下限制")
             drawerTimeoutQuestHash = null
             consecutiveDrawerTimeouts = 0
-            val cancelBtn = matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.takeIf { it.matched }
+            val cancelBtn = matches[TemplateId.MODAL_OK_BTN]?.takeIf { it.matched }
                 ?: matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
             val cancelPt = if (cancelBtn != null) {
                 NormalizedPoint(cancelBtn.centerNormX, cancelBtn.centerNormY)
@@ -993,8 +992,7 @@ class AutomationEngine(
         if (matches[TemplateId.CLEAR_BANNER]?.matched == true ||
             matches[TemplateId.RESULT_OK_BTN]?.matched == true ||
             matches[TemplateId.MODAL_OK_BTN]?.matched == true ||
-            matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.matched == true ||
-            matches[TemplateId.BACK_TO_LIST_BTN]?.matched == true
+            matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.matched == true
         ) {
             lastRapidSkipAtMs = 0L
             postQuestNavStarted = false
@@ -1461,8 +1459,7 @@ class AutomationEngine(
             matches[TemplateId.RESULT_OK_BTN]?.matched != true &&
             matches[TemplateId.CLEAR_SUMMARY_OK_LEFT]?.matched != true &&
             matches[TemplateId.MODAL_OK_BTN]?.matched != true &&
-            matches[TemplateId.CLEAR_BANNER]?.matched != true &&
-            matches[TemplateId.BACK_TO_LIST_BTN]?.matched != true
+            matches[TemplateId.CLEAR_BANNER]?.matched != true
         ) {
             playfieldSettlement.reset()
             consecutiveMissingBattleAnchorFrames = 0
@@ -1529,13 +1526,6 @@ class AutomationEngine(
             postQuestSafeTapCount = 0
             stateEnteredAtMs = now
             logRepository.append(currentState, label)
-            return
-        }
-
-        // Priority 5: Back to Quest List (NEVER tap 再挑戰一次)
-        matches[TemplateId.BACK_TO_LIST_BTN]?.takeIf { it.matched }?.let { btn ->
-            performPostQuestButtonTap(dispatcher, NormalizedPoint(btn.centerNormX, btn.centerNormY), now, "點擊回到冒險列表")
-            stateEnteredAtMs = now
             return
         }
 
@@ -1654,7 +1644,6 @@ class AutomationEngine(
             logRepository.append(currentState, "看門狗觸發 (>30s) top5=[$topStr] [ANOMALY] state=${currentState.name} reason=watchdog_recover", "WARN")
             val dismiss = matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
                 ?: matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.takeIf { it.matched }
-                ?: matches[TemplateId.BACK_TO_LIST_BTN]?.takeIf { it.matched }
             if (dismiss != null) {
                 performTap(dispatcher, NormalizedPoint(dismiss.centerNormX, dismiss.centerNormY), settings, now, "看門狗安全關閉視窗")
             } else {
@@ -1663,21 +1652,6 @@ class AutomationEngine(
             return true
         }
         return false
-    }
-
-    private suspend fun handleWatchdogRecovery(
-        matches: Map<TemplateId, MatchResult>,
-        settings: AppSettings,
-        dispatcher: GestureDispatcher,
-        now: Long
-    ) {
-        if (matches[TemplateId.LIBRARY_HEADER]?.matched == true) {
-            transitionTo(FarmState.LIBRARY_LIST, "已恢復至追憶書庫列表")
-            return
-        }
-        matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }?.let { ok ->
-            performTap(dispatcher, NormalizedPoint(ok.centerNormX, ok.centerNormY), settings, now, "恢復：點擊 OK")
-        }
     }
 
     private fun finishRunAndReturnToLibrary(now: Long) {
@@ -1928,7 +1902,6 @@ class AutomationEngine(
                 TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_BANNER,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN,
                 TemplateId.LIBRARY_HEADER
             )),
             FarmState.POST_QUEST_RESULTS to (GLOBAL_SAFETY_TEMPLATES + setOf(
@@ -1941,7 +1914,6 @@ class AutomationEngine(
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
                 TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
                 TemplateId.ADVENTURE_LIBRARY_BTN,
                 TemplateId.CLEAR_BANNER
@@ -1952,7 +1924,6 @@ class AutomationEngine(
                 TemplateId.LIBRARY_HEADER,
                 TemplateId.NO_QUESTS_LEFT,
                 TemplateId.DIFFICULTY_DETAIL_BTN,
-                TemplateId.DIFFICULTY_BTN,
                 TemplateId.SOLO_PLAY_BTN,
                 TemplateId.HELPER_SCREEN_HEADER,
                 TemplateId.START_QUEST_BTN,
@@ -1964,8 +1935,7 @@ class AutomationEngine(
                 TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
                 TemplateId.ADVENTURE_LIBRARY_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN
             )),
             FarmState.SELECT_DIFFICULTY to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.LIBRARY_HEADER,
@@ -1975,8 +1945,7 @@ class AutomationEngine(
                 TemplateId.SOLO_PLAY_BTN,
                 TemplateId.LOW_STAMINA_POPUP,
                 TemplateId.HELPER_SCREEN_HEADER,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN
             )),
             FarmState.SELECT_MODE to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.SOLO_PLAY_BTN,
@@ -1985,8 +1954,7 @@ class AutomationEngine(
                 TemplateId.START_QUEST_BTN,
                 TemplateId.DIFFICULTY_DETAIL_BTN,
                 TemplateId.LIBRARY_HEADER,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN
             )),
             FarmState.PRE_ENTRY_GUARDRAILS to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.RESULT_OK_BTN,
@@ -1996,16 +1964,14 @@ class AutomationEngine(
                 TemplateId.HELPER_SCREEN_HEADER,
                 TemplateId.START_QUEST_BTN,
                 TemplateId.SOLO_PLAY_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN
             )),
             FarmState.SELECT_HELPER to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.HELPER_SCREEN_HEADER,
                 TemplateId.LOW_STAMINA_POPUP,
                 TemplateId.START_QUEST_BTN,
                 TemplateId.SOLO_PLAY_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN
             )),
             FarmState.CONFIRM_DECK to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.START_QUEST_BTN,
@@ -2014,8 +1980,7 @@ class AutomationEngine(
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.BATTLE_MENU_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-                TemplateId.BACK_TO_LIST_BTN
+                TemplateId.FRIEND_REQUEST_CANCEL_BTN
             ))
         )
 
@@ -2063,7 +2028,6 @@ class AutomationEngine(
                 matches[TemplateId.MODAL_OK_BTN]?.matched == true ||
                 matches[TemplateId.EXTRA_CHANCE_GIVE_UP_BTN]?.matched == true ||
                 matches[TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN]?.matched == true ||
-                matches[TemplateId.BACK_TO_LIST_BTN]?.matched == true ||
                 matches[TemplateId.HOME_ADVENTURE_BTN]?.matched == true ||
                 matches[TemplateId.ADVENTURE_LIBRARY_BTN]?.matched == true -> FarmState.POST_QUEST_RESULTS
             matches[TemplateId.IN_BATTLE_ANCHOR]?.matched == true ||

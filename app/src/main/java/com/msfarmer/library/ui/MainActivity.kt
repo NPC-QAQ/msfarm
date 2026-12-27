@@ -712,7 +712,6 @@ private fun TemplateProfileManagerScreen(
             TemplateId.NO_QUESTS_LEFT,
             TemplateId.GIVE_UP_BTN,
             TemplateId.CONTINUE_POPUP,
-            TemplateId.BACK_TO_LIST_BTN,
             TemplateId.CLEAR_BANNER
         )
     }

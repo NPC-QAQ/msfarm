@@ -96,18 +96,6 @@ enum class TemplateId(
         TemplateCategory.EFFICIENCY_BOOSTERS,
         NormalizedRect(0.05f, 0.20f, 0.95f, 0.80f)
     ),
-    SELF_HELPER_TAB(
-        "使用自己的角色分頁",
-        "框選選擇幫手頁面上方「使用自己的角色」分頁按鈕",
-        TemplateCategory.EFFICIENCY_BOOSTERS,
-        NormalizedRect(0.35f, 0.12f, 0.96f, 0.28f)
-    ),
-    SS_READY_BADGE(
-        "SS 就緒標示「OK!」",
-        "框選底部角色頭像上的「OK!」發光字樣",
-        TemplateCategory.EFFICIENCY_BOOSTERS,
-        NormalizedRect(0.02f, 0.80f, 0.98f, 0.97f)
-    ),
     STAR5_RESTRICTION_BADGE(
         "★5以下限制標示",
         "框選關卡或提示視窗中的「★5以下限制」字樣（自動加入黑名單略過）",
@@ -172,12 +160,6 @@ enum class TemplateId(
         TemplateCategory.AUXILIARY,
         NormalizedRect(0.10f, 0.44f, 0.92f, 0.86f)
     ),
-    BACK_TO_LIST_BTN(
-        "回到冒險列表按鈕",
-        "框選結算後「回到冒險列表」按鈕（避開再挑戰一次）",
-        TemplateCategory.AUXILIARY,
-        NormalizedRect(0.05f, 0.60f, 0.95f, 0.95f)
-    ),
     DATE_CHANGE_POPUP(
         "日期已變更 / 返回標題",
         "框選跨日 04:00 換日提示視窗（偵測到立即安全暫停）",
@@ -201,12 +183,6 @@ enum class TemplateId(
         "框選戰鬥結束時的 STAGE CLEAR 橫幅（觸發安全快轉結算）",
         TemplateCategory.AUXILIARY,
         NormalizedRect(0.10f, 0.20f, 0.90f, 0.60f)
-    ),
-    DIFFICULTY_BTN(
-        "指定難易度按鈕",
-        "選用：若想固定匹配特定難度文字可擷取此項",
-        TemplateCategory.AUXILIARY,
-        NormalizedRect(0.08f, 0.22f, 0.92f, 0.82f)
     ),
     DIFFICULTY_DETAIL_BTN(
         "難易度列「詳情」按鈕（通用）",
@@ -323,8 +299,7 @@ enum class FarmState(val labelZh: String, val shortCode: String) {
     SELECT_HELPER("選擇幫手", "HELP"),
     CONFIRM_DECK("確認隊伍", "DECK"),
     IN_COMBAT("戰鬥中", "FIGHT"),
-    POST_QUEST_RESULTS("過關結算", "CLEAR"),
-    WATCHDOG_RECOVERY("異常恢復", "RECV")
+    POST_QUEST_RESULTS("過關結算", "CLEAR")
 }
 
 data class LogEntry(

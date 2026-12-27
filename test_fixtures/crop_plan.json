@@ -144,6 +144,27 @@
       "y": 350,
       "w": 230,
       "h": 58
+    },
+    "RETIRE_QUEST_BTN": {
+      "source_image": "23_battle_menu_retire.png",
+      "x": 32,
+      "y": 718,
+      "w": 146,
+      "h": 48
+    },
+    "CLEARED_STAMP": {
+      "source_image": "25_cleared_stamp.png",
+      "x": 28,
+      "y": 401,
+      "w": 70,
+      "h": 24
+    },
+    "GOLDEN_BELL_ZERO_PT_OPTION": {
+      "source_image": "30_golden_bell_menu.png",
+      "x": 46,
+      "y": 445,
+      "w": 440,
+      "h": 40
     }
   }
 }

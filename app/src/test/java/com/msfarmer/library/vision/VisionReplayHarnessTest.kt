@@ -95,6 +95,18 @@ class VisionReplayHarnessTest {
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.BATTLE_MENU_BTN
+            ),
+            "23_battle_menu_retire.png" to setOf(
+                TemplateId.RETIRE_QUEST_BTN
+            ),
+            "25_cleared_stamp.png" to setOf(
+                TemplateId.LIBRARY_HEADER,
+                TemplateId.DIFFICULTY_DETAIL_BTN,
+                TemplateId.CLEARED_STAMP
+            ),
+            "30_golden_bell_menu.png" to setOf(
+                TemplateId.LIBRARY_HEADER,
+                TemplateId.GOLDEN_BELL_ZERO_PT_OPTION
             )
         )
 
@@ -117,7 +129,9 @@ class VisionReplayHarnessTest {
             "12_ex_stage_popup.png" to FarmState.POST_QUEST_RESULTS,
             "13_ex_stage_confirm_give_up.png" to FarmState.POST_QUEST_RESULTS,
             "14_in_combat_4p_top_wall.png" to FarmState.IN_COMBAT,
-            "18_in_combat_stage_clear_banner.png" to FarmState.POST_QUEST_RESULTS
+            "18_in_combat_stage_clear_banner.png" to FarmState.POST_QUEST_RESULTS,
+            "25_cleared_stamp.png" to FarmState.SELECT_DIFFICULTY,
+            "30_golden_bell_menu.png" to FarmState.LIBRARY_LIST
         )
 
         // Optional manifest.json mapping fixture filename -> expectedSlot (1..4)
