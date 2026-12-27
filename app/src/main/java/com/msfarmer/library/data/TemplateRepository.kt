@@ -108,7 +108,7 @@ class TemplateRepository(context: Context) {
     }.getOrDefault(false)
 
     companion object {
-        const val BUNDLED_ASSET_VERSION = 2
+        const val BUNDLED_ASSET_VERSION = 3
         private const val META_KEY_BUNDLED_VERSION = "_bundledAssetVersion"
         private const val META_KEY_APK_UPDATE_TIME = "_bundledApkUpdateTimeMs"
 
@@ -132,7 +132,8 @@ class TemplateRepository(context: Context) {
             TemplateId.BOX_FULL_POPUP to NormalizedRect(0.3481f, 0.3812f, 0.6519f, 0.4229f),
             TemplateId.LOW_STAMINA_POPUP to NormalizedRect(0.3759f, 0.3635f, 0.6241f, 0.4052f),
             TemplateId.USE_STAMINA_MIN_BTN to NormalizedRect(0.3426f, 0.6854f, 0.6389f, 0.7542f),
-            TemplateId.CONFIRM_YES_BTN to NormalizedRect(0.2722f, 0.5917f, 0.3500f, 0.6229f)
+            TemplateId.CONFIRM_YES_BTN to NormalizedRect(0.2722f, 0.5917f, 0.3500f, 0.6229f),
+            TemplateId.CLEAR_BANNER to NormalizedRect(0.5259f, 0.3646f, 0.9519f, 0.4250f)
         )
 
         val BUNDLED_TEMPLATE_IDS: Set<TemplateId> = BUNDLED_DEFAULT_TEMPLATES.map { it.first }.toSet()

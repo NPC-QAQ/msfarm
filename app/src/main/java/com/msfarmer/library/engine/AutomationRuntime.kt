@@ -62,7 +62,7 @@ class AutomationRuntime private constructor(private val appContext: Context) {
         },
         saveShotSnapshots = true,
         onSaveShotSnapshot = { frame, meta ->
-            shotSnapshotRecorder.save(frame, meta)
+            shotSnapshotRecorder.saveAsync(frame, meta)
         }
     )
 

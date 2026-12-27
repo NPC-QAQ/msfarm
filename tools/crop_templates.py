@@ -106,16 +106,10 @@ DEFAULT_TAP_POINTS: Dict[str, Dict[str, float]] = {
 # Exact AppSettings defaults from AppSettings.kt / ProfileArchiveManager.kt
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "libraryViewMode": "GRID_5COL",
-    "difficultyRoutingMode": "AUTO_SMART",
-    "helperSelectionMode": "SELF_HELPER_FIRST",
-    "combatAimingStrategy": "SMART_ALLY_AIM",
-    "turn1OpeningAngleDeg": 55,
-    "turn2OpeningAngleDeg": 125,
-    "autoUseSS": True,
-    "ssMinTurn": 5,
+    "difficultyRoutingMode": "HIGHEST_FIRST",
+    "rewardSkipSpeed": "TURBO_90MS",
     "maxTurnsPerQuest": 30,
     "maxSecondsPerQuest": 360,
-    "skipStar5Restricted": True,
     "staminaMode": "USE_STAMINA_MIN",
     "autoUseGoldenBell": True,
     "pauseOnBoxFull": True,
@@ -124,8 +118,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "maxRuns": 0,
     "orbsPerClear": 1,
     "matchThreshold": 0.85,
-    "tapDurationMs": 105,
-    "dragDurationMs": 410,
+    "tapDurationMs": 75,
+    "dragDurationMs": 380,
 }
 
 

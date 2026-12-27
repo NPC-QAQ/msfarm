@@ -128,10 +128,9 @@ class ScreenCaptureManager(private val context: Context) {
 
     /**
      * Returns a fresh copy of the latest captured screen Bitmap, or null if not active yet.
+     * Frame draining runs exclusively on MSCaptureThread to avoid racing on reusablePaddedBitmap.
      */
     fun captureLatestBitmap(): Bitmap? {
-        // Also opportunistically poll if a newer image is queued
-        imageReader?.let { drainLatestImage(it) }
         synchronized(lock) {
             val bmp = lastValidBitmap ?: return null
             if (bmp.isRecycled) return null
@@ -140,7 +139,6 @@ class ScreenCaptureManager(private val context: Context) {
     }
 
     fun captureLatestRgbImage(): RgbImage? {
-        imageReader?.let { drainLatestImage(it) }
         synchronized(lock) {
             val bmp = lastValidBitmap ?: return null
             if (bmp.isRecycled) return null
@@ -234,9 +232,9 @@ class ScreenCaptureManager(private val context: Context) {
             direct.copyPixelsFromBuffer(buffer)
             return direct
         }
-        val scratch = synchronized(lock) {
+        return synchronized(lock) {
             val existing = reusablePaddedBitmap
-            if (existing != null && !existing.isRecycled &&
+            val scratch = if (existing != null && !existing.isRecycled &&
                 existing.width == paddedWidth && existing.height == height
             ) {
                 existing
@@ -246,9 +244,9 @@ class ScreenCaptureManager(private val context: Context) {
                     reusablePaddedBitmap = it
                 }
             }
+            scratch.copyPixelsFromBuffer(buffer)
+            Bitmap.createBitmap(scratch, 0, 0, width, height)
         }
-        scratch.copyPixelsFromBuffer(buffer)
-        return Bitmap.createBitmap(scratch, 0, 0, width, height)
     }
 
     companion object {

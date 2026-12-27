@@ -137,6 +137,13 @@
       "y": 568,
       "w": 42,
       "h": 30
+    },
+    "CLEAR_BANNER": {
+      "source_image": "18_in_combat_stage_clear_banner.png",
+      "x": 284,
+      "y": 350,
+      "w": 230,
+      "h": 58
     }
   }
 }

@@ -4,6 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicInteger
@@ -33,6 +40,30 @@ class ShotSnapshotRecorder(
     private val saveRawOnAnomaly: Boolean = true
 ) {
     private val counter = AtomicInteger(0)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val saveChannel = Channel<Pair<RgbImage, ShotDebugMetadata>>(
+        capacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
+    init {
+        ioScope.launch {
+            for ((frameCopy, meta) in saveChannel) {
+                save(frameCopy, meta)
+            }
+        }
+    }
+
+    /**
+     * Copies the pixel buffer immediately (safe against ping-pong buffer reuse) and enqueues
+     * PNG/JPEG encoding onto a bounded background IO worker so combat gestures never stall.
+     */
+    fun saveAsync(frame: RgbImage, meta: ShotDebugMetadata) {
+        if (outputDir == null) return
+        val copied = RgbImage(frame.width, frame.height, frame.pixels.copyOf())
+        saveChannel.trySend(copied to meta)
+    }
 
     fun save(frame: RgbImage, meta: ShotDebugMetadata) {
         val dir = outputDir ?: return

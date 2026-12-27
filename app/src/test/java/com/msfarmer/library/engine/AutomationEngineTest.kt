@@ -494,11 +494,22 @@ class AutomationEngineTest {
 
         val combatTemplates = AutomationEngine.relevantTemplatesForState(FarmState.IN_COMBAT, all)
         assertFalse("SOLO_PLAY_BTN must be omitted in IN_COMBAT", TemplateId.SOLO_PLAY_BTN in combatTemplates)
+        assertFalse("RESULT_OK_BTN must be omitted by default in IN_COMBAT", TemplateId.RESULT_OK_BTN in combatTemplates)
+        assertFalse("MODAL_OK_BTN must be omitted by default in IN_COMBAT", TemplateId.MODAL_OK_BTN in combatTemplates)
         assertTrue(TemplateId.IN_BATTLE_ANCHOR in combatTemplates)
+        assertTrue(TemplateId.RETIRE_QUEST_BTN in combatTemplates)
         assertTrue(TemplateId.BOX_FULL_POPUP in combatTemplates)
         assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in combatTemplates)
         assertTrue(TemplateId.NETWORK_ERROR_RETRY_BTN in combatTemplates)
         assertTrue(TemplateId.DATE_CHANGE_POPUP in combatTemplates)
+
+        val combatTemplatesWithOk = AutomationEngine.relevantTemplatesForState(FarmState.IN_COMBAT, all, includeOkButtons = true)
+        assertTrue("RESULT_OK_BTN should be included when includeOkButtons=true", TemplateId.RESULT_OK_BTN in combatTemplatesWithOk)
+        assertTrue("MODAL_OK_BTN should be included when includeOkButtons=true", TemplateId.MODAL_OK_BTN in combatTemplatesWithOk)
+
+        val difficultyTemplates = AutomationEngine.relevantTemplatesForState(FarmState.SELECT_DIFFICULTY, all)
+        assertTrue(TemplateId.STAR5_RESTRICTION_BADGE in difficultyTemplates)
+        assertTrue(TemplateId.CLEARED_STAMP in difficultyTemplates)
 
         val resultsTemplates = AutomationEngine.relevantTemplatesForState(FarmState.POST_QUEST_RESULTS, all)
         assertFalse("SOLO_PLAY_BTN must be omitted in POST_QUEST_RESULTS", TemplateId.SOLO_PLAY_BTN in resultsTemplates)
@@ -741,6 +752,207 @@ class AutomationEngineTest {
         assertEquals(1, dispatcher.slingshots.size)
         assertEquals("Turn count must NOT advance when active badge stayed stationary", 0, engine.snapshot.value.currentTurnCount)
         assertEquals("expectedSlot must NOT desync when active badge stayed stationary", 1, engine.currentExpectedSlot())
+    }
+
+    @Test
+    fun confirmDeckStaysInConfirmDeckWithCooldownUntilBattleAnchorAppears() = runTest {
+        val (engine, dispatcher, matches) = buildHarness(stepMs = 400L)
+        setState(engine, FarmState.CONFIRM_DECK)
+        matches().clear()
+        matches() += matched(TemplateId.START_QUEST_BTN, 0.50f, 0.81f, 0.96f)
+
+        // First tap on START_QUEST_BTN must stay in CONFIRM_DECK (never jump straight to IN_COMBAT)
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.taps.size)
+        assertEquals(NormalizedPoint(0.50f, 0.81f), dispatcher.taps.last())
+        assertEquals(FarmState.CONFIRM_DECK, engine.snapshot.value.state)
+
+        // 400ms later (< 900ms cooldown): must NOT double-tap START_QUEST_BTN
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.taps.size)
+        assertEquals(FarmState.CONFIRM_DECK, engine.snapshot.value.state)
+
+        // 1200ms after first tap (>= 900ms cooldown): retries tapping START_QUEST_BTN cleanly
+        engine.runSingleTick()
+        engine.runSingleTick()
+        assertEquals(2, dispatcher.taps.size)
+        assertEquals(FarmState.CONFIRM_DECK, engine.snapshot.value.state)
+
+        // LOW_STAMINA_POPUP still routes cleanly to PRE_ENTRY_GUARDRAILS
+        matches().clear()
+        matches() += matched(TemplateId.LOW_STAMINA_POPUP, 0.50f, 0.38f, 0.96f)
+        engine.runSingleTick()
+        assertEquals(FarmState.PRE_ENTRY_GUARDRAILS, engine.snapshot.value.state)
+
+        // Back to CONFIRM_DECK -> transitions to IN_COMBAT ONLY when an in-battle anchor appears
+        setState(engine, FarmState.CONFIRM_DECK)
+        matches().clear()
+        matches() += matched(TemplateId.BATTLE_LABEL_ANCHOR, 0.15f, 0.93f, 0.95f)
+        engine.runSingleTick()
+        assertEquals(FarmState.IN_COMBAT, engine.snapshot.value.state)
+    }
+
+    @Test
+    fun drawerTimeoutBlacklistsQuestAfterTwoConsecutiveFailures() = runTest {
+        val dummyImg = RgbImage(20, 20, IntArray(400) { (0xFF shl 24) or 0x224466 })
+        val detailTpl = com.msfarmer.library.vision.VisionTemplate(
+            id = TemplateId.DIFFICULTY_DETAIL_BTN,
+            image = dummyImg,
+            roi = com.msfarmer.library.model.NormalizedRect(0.78f, 0.44f, 0.90f, 0.51f),
+            sourceWidth = 540,
+            sourceHeight = 960
+        )
+        val dispatcher = FakeDispatcher()
+        val logRepo = LogRepository()
+        val activeMatches = mutableMapOf<TemplateId, MatchResult>()
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { solidPlayfieldFrame(30, 30, 30) },
+            templatesProvider = { mapOf(TemplateId.DIFFICULTY_DETAIL_BTN to detailTpl) },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> activeMatches.toMap() },
+            logRepository = logRepo,
+            clockMs = {
+                nowMs += 3_000L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+
+        // Timeout #1 on quest hash -> returns to LIBRARY_LIST without blacklisting yet
+        setState(engine, FarmState.LIBRARY_LIST)
+        activeMatches[TemplateId.LIBRARY_HEADER] = matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f).second
+        engine.runSingleTick()
+        assertEquals(FarmState.SELECT_DIFFICULTY, engine.snapshot.value.state)
+        engine.runSingleTick()
+        assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
+        assertEquals(0, engine.snapshot.value.blacklistedCount)
+
+        // Timeout #2 on same quest hash -> blacklists quest!
+        engine.runSingleTick()
+        assertEquals(FarmState.SELECT_DIFFICULTY, engine.snapshot.value.state)
+        engine.runSingleTick()
+        assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
+        assertEquals(1, engine.snapshot.value.blacklistedCount)
+        assertEquals(1, engine.snapshot.value.skippedQuests)
+    }
+
+    @Test
+    fun postShotNullActivePosRequiresBattleAnchorStillPresent() = runTest {
+        val dispatcher = FakeDispatcher()
+        val logRepo = LogRepository()
+        var callIdx = 0
+        val frames = listOf(
+            solidPlayfieldFrame(40, 40, 40), // tick 1 baseline
+            solidPlayfieldFrame(40, 40, 40), // tick 2 still #1
+            solidPlayfieldFrame(40, 40, 40), // tick 3 still #2 -> fires!
+            solidPlayfieldFrame(40, 40, 40), // resample #1
+            solidPlayfieldFrame(40, 40, 40), // resample #2
+            solidPlayfieldFrame(220, 220, 220) // post-shot fade spike (NO battle anchor)
+        )
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { frames.getOrElse(callIdx++) { frames.last() } },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { frame, _, _ ->
+                // Return battle anchor ONLY on dark pre-shot frames, vanish on bright room-clear fade
+                val r = (frame.pixels[0] ushr 16) and 0xFF
+                if (r < 100) mapOf(matched(TemplateId.IN_BATTLE_ANCHOR, 0.08f, 0.76f))
+                else emptyMap()
+            },
+            logRepository = logRepo,
+            clockMs = {
+                nowMs += 200L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(7)
+        )
+        setState(engine, FarmState.IN_COMBAT)
+
+        engine.runSingleTick()
+        engine.runSingleTick()
+        engine.runSingleTick()
+
+        assertEquals(1, dispatcher.slingshots.size)
+        assertEquals("Fade without battle anchor must NOT advance turn count", 0, engine.snapshot.value.currentTurnCount)
+        assertEquals("Fade without battle anchor must NOT advance expectedSlot", 1, engine.currentExpectedSlot())
+    }
+
+    @Test
+    fun star5RestrictionClearedStampAndAutoRetireWorkWhenTemplatesExist() = runTest {
+        // 1. STAR5_RESTRICTION_BADGE -> blacklist & return to LIBRARY_LIST
+        val (s5Engine, s5Dispatcher, s5Matches) = buildHarness()
+        val questHashField = AutomationEngine::class.java.getDeclaredField("currentQuestHash").apply { isAccessible = true }
+        questHashField.set(s5Engine, 0x12345678L)
+        setState(s5Engine, FarmState.SELECT_DIFFICULTY)
+        s5Matches() += matched(TemplateId.STAR5_RESTRICTION_BADGE, 0.50f, 0.40f, 0.94f)
+        s5Engine.runSingleTick()
+        assertEquals(1, s5Engine.snapshot.value.blacklistedCount)
+        assertEquals(FarmState.LIBRARY_LIST, s5Engine.snapshot.value.state)
+        assertEquals(1, s5Dispatcher.taps.size)
+
+        // 2. CLEARED_STAMP -> overrides HIGHEST_FIRST to lowest difficulty slot
+        val (csEngine, csDispatcher, csMatches) = buildHarness(
+            settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.HIGHEST_FIRST)
+        )
+        setState(csEngine, FarmState.SELECT_DIFFICULTY)
+        csMatches() += matched(TemplateId.CLEARED_STAMP, 0.25f, 0.35f, 0.94f)
+        csEngine.runSingleTick()
+        assertEquals(TapPointId.DIFFICULTY_BOTTOM_SLOT.defaultPoint, csDispatcher.taps.last())
+
+        // 3. Turn timeout with RETIRE_QUEST_BTN & CONFIRM_YES_BTN templates -> clean retire flow
+        val dummyImg = dummyFrame()
+        val dummyRect = com.msfarmer.library.model.NormalizedRect(0.1f, 0.1f, 0.2f, 0.2f)
+        val retireTemplates = mapOf(
+            TemplateId.RETIRE_QUEST_BTN to com.msfarmer.library.vision.VisionTemplate(TemplateId.RETIRE_QUEST_BTN, dummyImg, dummyRect, 540, 960),
+            TemplateId.CONFIRM_YES_BTN to com.msfarmer.library.vision.VisionTemplate(TemplateId.CONFIRM_YES_BTN, dummyImg, dummyRect, 540, 960)
+        )
+        val retireDispatcher = FakeDispatcher()
+        val retireMatches = mutableMapOf<TemplateId, MatchResult>()
+        var nowMs = 10_000L
+        val retireEngine = AutomationEngine(
+            frameProvider = { dummyFrame() },
+            templatesProvider = { retireTemplates },
+            settingsProvider = { AppSettings(maxTurnsPerQuest = 6, maxSecondsPerQuest = 300) },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { retireDispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> retireMatches.toMap() },
+            logRepository = LogRepository(),
+            clockMs = {
+                nowMs += 300L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+        setState(retireEngine, FarmState.IN_COMBAT)
+        val turnField = AutomationEngine::class.java.getDeclaredField("currentTurnCount").apply { isAccessible = true }
+        turnField.setInt(retireEngine, 6)
+        val questStartField = AutomationEngine::class.java.getDeclaredField("questStartedAtMs").apply { isAccessible = true }
+        questStartField.setLong(retireEngine, 10_000L)
+
+        retireMatches[TemplateId.BATTLE_MENU_BTN] = matched(TemplateId.BATTLE_MENU_BTN, 0.94f, 0.91f).second
+        retireEngine.runSingleTick()
+        assertEquals(NormalizedPoint(0.94f, 0.91f), retireDispatcher.taps.last())
+        assertEquals(1, retireEngine.snapshot.value.skippedQuests)
+
+        retireMatches.clear()
+        retireMatches[TemplateId.RETIRE_QUEST_BTN] = matched(TemplateId.RETIRE_QUEST_BTN, 0.50f, 0.62f).second
+        retireEngine.runSingleTick()
+        assertEquals(NormalizedPoint(0.50f, 0.62f), retireDispatcher.taps.last())
+
+        retireMatches.clear()
+        retireMatches[TemplateId.CONFIRM_YES_BTN] = matched(TemplateId.CONFIRM_YES_BTN, 0.31f, 0.61f).second
+        retireEngine.runSingleTick()
+        assertEquals(NormalizedPoint(0.31f, 0.61f), retireDispatcher.taps.last())
+        assertEquals(FarmState.POST_QUEST_RESULTS, retireEngine.snapshot.value.state)
     }
 
     private fun buildFourUnitFormationFrame(bgGray: Int): RgbImage {

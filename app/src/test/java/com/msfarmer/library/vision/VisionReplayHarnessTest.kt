@@ -87,7 +87,15 @@ class VisionReplayHarnessTest {
             "14_in_combat_4p_top_wall.png" to setOf(TemplateId.IN_BATTLE_ANCHOR, TemplateId.BATTLE_LABEL_ANCHOR),
             "15_popup_box_full.png" to setOf(TemplateId.BOX_FULL_POPUP),
             "16_popup_low_stamina.png" to setOf(TemplateId.LOW_STAMINA_POPUP, TemplateId.USE_STAMINA_MIN_BTN),
-            "17_popup_confirm_yes.png" to setOf(TemplateId.CONFIRM_YES_BTN)
+            "17_popup_confirm_yes.png" to setOf(TemplateId.CONFIRM_YES_BTN),
+            // STAGE CLEAR banner overlays the battle playfield while bottom HUD anchors are still visible;
+            // CLEAR_BANNER has higher priority in inferScreenState() so state resolves to POST_QUEST_RESULTS.
+            "18_in_combat_stage_clear_banner.png" to setOf(
+                TemplateId.CLEAR_BANNER,
+                TemplateId.IN_BATTLE_ANCHOR,
+                TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.BATTLE_MENU_BTN
+            )
         )
 
         val expectedStateByScreen: Map<String, FarmState> = mapOf(
@@ -108,7 +116,8 @@ class VisionReplayHarnessTest {
             "11_adventure_hub.png" to FarmState.POST_QUEST_RESULTS,
             "12_ex_stage_popup.png" to FarmState.POST_QUEST_RESULTS,
             "13_ex_stage_confirm_give_up.png" to FarmState.POST_QUEST_RESULTS,
-            "14_in_combat_4p_top_wall.png" to FarmState.IN_COMBAT
+            "14_in_combat_4p_top_wall.png" to FarmState.IN_COMBAT,
+            "18_in_combat_stage_clear_banner.png" to FarmState.POST_QUEST_RESULTS
         )
 
         // Optional manifest.json mapping fixture filename -> expectedSlot (1..4)

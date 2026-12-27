@@ -22,6 +22,45 @@ class VisionEngine(
 
     private var preparedPixelBuffer: IntArray? = null
 
+    private class IdentityImageKey(val image: RgbImage) {
+        override fun equals(other: Any?): Boolean = other is IdentityImageKey && image === other.image
+        override fun hashCode(): Int = System.identityHashCode(image)
+    }
+
+    private data class TemplateStatsCacheKey(
+        val id: TemplateId,
+        val tplW: Int,
+        val tplH: Int,
+        val imageKey: IdentityImageKey
+    )
+
+    private val templateStatsCache = LinkedHashMap<TemplateStatsCacheKey, TemplateStats>(32, 0.75f, true)
+    internal var templateStatsCacheHits: Int = 0
+    internal var templateStatsCacheMisses: Int = 0
+
+    private fun getOrComputeTemplateStats(template: VisionTemplate, tplW: Int, tplH: Int): TemplateStats {
+        val key = TemplateStatsCacheKey(template.id, tplW, tplH, IdentityImageKey(template.image))
+        synchronized(templateStatsCache) {
+            val cached = templateStatsCache[key]
+            if (cached != null) {
+                templateStatsCacheHits++
+                return cached
+            }
+            templateStatsCacheMisses++
+            val scaledTemplate = template.image.resize(tplW, tplH)
+            val stats = computeTemplateStats(scaledTemplate)
+            templateStatsCache[key] = stats
+            if (templateStatsCache.size > MAX_TEMPLATE_STATS_CACHE) {
+                val it = templateStatsCache.entries.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            return stats
+        }
+    }
+
     fun prepareFrame(rawFrame: RgbImage): RgbImage {
         if (rawFrame.width <= analysisWidth) return rawFrame
         val (dstW, dstH) = CoordinateMapper.analysisDimensions(rawFrame.width, rawFrame.height, analysisWidth)
@@ -76,8 +115,7 @@ class VisionEngine(
             )
         }
 
-        val scaledTemplate = template.image.resize(tplW, tplH)
-        val tplStats = computeTemplateStats(scaledTemplate)
+        val tplStats = getOrComputeTemplateStats(template, tplW, tplH)
         val frameLuma = extractPatchLuma(preparedFrame, searchRect)
 
         val maxDx = searchRect.width - tplW
@@ -214,8 +252,7 @@ class VisionEngine(
             return emptyList()
         }
 
-        val scaledTemplate = template.image.resize(tplW, tplH)
-        val tplStats = computeTemplateStats(scaledTemplate)
+        val tplStats = getOrComputeTemplateStats(template, tplW, tplH)
         val frameLuma = extractPatchLuma(preparedFrame, searchRect)
 
         val maxDx = searchRect.width - tplW
@@ -529,6 +566,10 @@ class VisionEngine(
         val rgbDist = sqrt((dr * dr + dg * dg + db * db) / 3f)
         val chromaDiff = abs(meanChroma - tplStats.meanChroma)
         return ColorMetrics(rgbDistance = rgbDist, chromaDiff = chromaDiff)
+    }
+
+    companion object {
+        private const val MAX_TEMPLATE_STATS_CACHE = 64
     }
 }
 

@@ -231,4 +231,42 @@ class VisionEngineTest {
         assertTrue("TURN_INDICATOR should match under Frozen/Forest/Volcano tint when NCC >= 0.90 (dist=${turnRes.colorDistance})", turnRes.matched)
         assertFalse("Safety buttons must keep strict 0.14f color rejection (dist=${safetyRes.colorDistance})", safetyRes.matched)
     }
+
+    @Test
+    fun templateStatsCacheHitsOnRepeatedMatchCallsAndInvalidatesOnNewImage() {
+        val engine = VisionEngine(analysisWidth = 360)
+        val fw = 360
+        val fh = 640
+        val tw = 48
+        val th = 28
+        val tx = 140
+        val ty = 260
+
+        val frame = solidImage(fw, fh, argb(24, 28, 40))
+        drawButton(frame, tx, ty, tw, th, argb(240, 140, 30), argb(255, 255, 255))
+        val roi = CoordinateMapper.toNormalizedRect(PixelRect(tx, ty, tx + tw, ty + th), fw, fh)
+        val tplImg1 = frame.crop(PixelRect(tx, ty, tx + tw, ty + th))
+        val tpl1 = VisionTemplate(TemplateId.DIFFICULTY_DETAIL_BTN, tplImg1, roi, fw, fh)
+
+        // First call -> cache miss
+        engine.matchTemplate(frame, tpl1, threshold = 0.85f)
+        assertEquals(1, engine.templateStatsCacheMisses)
+        assertEquals(0, engine.templateStatsCacheHits)
+
+        // Second matchTemplate + findAllVerticalMatches with same VisionTemplate image -> cache hits
+        engine.matchTemplate(frame, tpl1, threshold = 0.85f)
+        assertEquals(1, engine.templateStatsCacheMisses)
+        assertEquals(1, engine.templateStatsCacheHits)
+
+        engine.findAllVerticalMatches(frame, tpl1, threshold = 0.85f, searchRoi = roi.expanded(0.05f))
+        assertEquals(1, engine.templateStatsCacheMisses)
+        assertEquals(2, engine.templateStatsCacheHits)
+
+        // New RgbImage instance -> cache miss
+        val tplImg2 = frame.crop(PixelRect(tx, ty, tx + tw, ty + th))
+        val tpl2 = VisionTemplate(TemplateId.DIFFICULTY_DETAIL_BTN, tplImg2, roi, fw, fh)
+        engine.matchTemplate(frame, tpl2, threshold = 0.85f)
+        assertEquals(2, engine.templateStatsCacheMisses)
+        assertEquals(2, engine.templateStatsCacheHits)
+    }
 }
