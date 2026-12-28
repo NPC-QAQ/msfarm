@@ -30,7 +30,6 @@ data class AppSettings(
     val staminaMode: StaminaMode = StaminaMode.USE_STAMINA_MIN,
     val autoUseGoldenBell: Boolean = true,
     val pauseOnBoxFull: Boolean = true,
-    val dateResetGuard: Boolean = true,
     val maxRuns: Int = 0, // 0 = unlimited runs
     val orbsPerClear: Int = 1,
     val matchThreshold: Float = 0.85f,

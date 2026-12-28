@@ -411,13 +411,7 @@ class AutomationEngineTest {
             assertTrue("Safe-zone tap Y must be <= 0.18, got ${pt.y}", pt.y <= 0.18f)
         }
 
-        // 2. Yields immediately to FRIEND_REQUEST_CANCEL_BTN
-        matches().clear()
-        matches() += matched(TemplateId.FRIEND_REQUEST_CANCEL_BTN, 0.30f, 0.72f)
-        engine.runSingleTick()
-        assertEquals(NormalizedPoint(0.30f, 0.72f), dispatcher.taps.last())
-
-        // 3. Yields immediately to RESULT_OK_BTN
+        // 2. Yields immediately to RESULT_OK_BTN
         matches().clear()
         matches() += matched(TemplateId.RESULT_OK_BTN, 0.50f, 0.95f)
         engine.runSingleTick()
@@ -500,7 +494,6 @@ class AutomationEngineTest {
         assertTrue(TemplateId.RETIRE_QUEST_BTN in combatTemplates)
         assertTrue(TemplateId.BOX_FULL_POPUP in combatTemplates)
         assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in combatTemplates)
-        assertTrue(TemplateId.DATE_CHANGE_POPUP in combatTemplates)
         assertTrue(TemplateId.CONTINUE_CAN_POPUP in combatTemplates)
         assertTrue(TemplateId.STAGE_TIP_POPUP in combatTemplates)
 
@@ -518,7 +511,6 @@ class AutomationEngineTest {
         assertTrue(TemplateId.MODAL_OK_BTN in resultsTemplates)
         assertTrue(TemplateId.BOX_FULL_POPUP in resultsTemplates)
         assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in resultsTemplates)
-        assertTrue(TemplateId.DATE_CHANGE_POPUP in resultsTemplates)
     }
 
     @Test

@@ -24,7 +24,6 @@ class ProfileArchiveManagerTest {
             maxSecondsPerQuest = 210,
             staminaMode = StaminaMode.USE_STAMINA_MIN,
             pauseOnBoxFull = true,
-            dateResetGuard = true,
             maxRuns = 45,
             orbsPerClear = 2,
             matchThreshold = 0.87f,

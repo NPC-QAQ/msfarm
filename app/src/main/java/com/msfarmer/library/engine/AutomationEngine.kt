@@ -317,13 +317,7 @@ class AutomationEngine(
         dispatcher: GestureDispatcher,
         now: Long
     ): Boolean {
-        // 1. Date Reset Guard (04:00換日)
-        if (settings.dateResetGuard && matches[TemplateId.DATE_CHANGE_POPUP]?.matched == true) {
-            pauseWithAlert("偵測到換日提示", "遊戲日期已變更，請返回主畫面確認後再繼續")
-            return true
-        }
-
-        // 2. Monster Box Full -> HARD GUARDRAIL: Pause + Alert, NEVER expand with orbs
+        // 1. Monster Box Full -> HARD GUARDRAIL: Pause + Alert, NEVER expand with orbs
         if (matches[TemplateId.BOX_FULL_POPUP]?.matched == true) {
             if (settings.pauseOnBoxFull) {
                 pauseWithAlert("怪物箱已滿", "怪物箱已滿，請先整理怪物箱（絕不使用寶珠擴充）")
@@ -469,11 +463,6 @@ class AutomationEngine(
     ) {
         if (settings.maxRuns > 0 && completedRuns >= settings.maxRuns) {
             stopWithAlert("農珠目標達成", "已完成 $completedRuns/${settings.maxRuns} 場（預估獲得 $estimatedOrbs 顆寶珠）")
-            return
-        }
-
-        if (matches[TemplateId.NO_QUESTS_LEFT]?.matched == true) {
-            stopWithAlert("追憶書庫已完成", "追憶書庫可領取關卡已完成！總計 $completedRuns 場（略過 $skippedQuests 場）")
             return
         }
 
@@ -1010,8 +999,7 @@ class AutomationEngine(
         // Priority 4: Clear banner or Result buttons -> immediate transition to POST_QUEST_RESULTS
         if (matches[TemplateId.CLEAR_BANNER]?.matched == true ||
             matches[TemplateId.RESULT_OK_BTN]?.matched == true ||
-            matches[TemplateId.MODAL_OK_BTN]?.matched == true ||
-            matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.matched == true
+            matches[TemplateId.MODAL_OK_BTN]?.matched == true
         ) {
             lastRapidSkipAtMs = 0L
             postQuestNavStarted = false
@@ -1571,12 +1559,6 @@ class AutomationEngine(
             return
         }
 
-        // Priority 4: Friend Request Cancel
-        matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.takeIf { it.matched }?.let { btn ->
-            performPostQuestButtonTap(dispatcher, NormalizedPoint(btn.centerNormX, btn.centerNormY), now, "取消好友申請")
-            return
-        }
-
         // Priority 4b: EX Stage ("EXTRA CHANCE!") -> strictly tap 放棄 across 1, 2, or 3+ chained
         // double-confirmation popups ("放棄" → "確定要放棄嗎？" → "真的要放棄嗎？" [放棄 / 是]).
         // Uses a 650ms cooldown (prevents stale-frame double-taps hitting 取消 on the opposite side)
@@ -1722,7 +1704,6 @@ class AutomationEngine(
             val topStr = topMatches.joinToString { "${it.templateId.name}:${"%.2f".format(it.score)}" }
             logRepository.append(currentState, "看門狗觸發 (>30s) top5=[$topStr] [ANOMALY] state=${currentState.name} reason=watchdog_recover", "WARN")
             val dismiss = matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
-                ?: matches[TemplateId.FRIEND_REQUEST_CANCEL_BTN]?.takeIf { it.matched }
             if (dismiss != null) {
                 performTap(dispatcher, NormalizedPoint(dismiss.centerNormX, dismiss.centerNormY), settings, now, "看門狗安全關閉視窗")
             } else {
@@ -1965,8 +1946,7 @@ class AutomationEngine(
             TemplateId.INSUFFICIENT_POINTS_POPUP,
             TemplateId.USE_GOLDEN_BELL_BTN,
             TemplateId.GOLDEN_BELL_ZERO_PT_OPTION,
-            TemplateId.CONFIRM_YES_BTN,
-            TemplateId.DATE_CHANGE_POPUP
+            TemplateId.CONFIRM_YES_BTN
         )
 
         private val STATE_TEMPLATES: Map<FarmState, Set<TemplateId>> = mapOf(
@@ -1981,7 +1961,6 @@ class AutomationEngine(
                 TemplateId.CONTINUE_POPUP,
                 TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_BANNER,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
                 TemplateId.LIBRARY_HEADER
             )),
             FarmState.POST_QUEST_RESULTS to (GLOBAL_SAFETY_TEMPLATES + setOf(
@@ -1998,7 +1977,6 @@ class AutomationEngine(
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
                 TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
                 TemplateId.ADVENTURE_LIBRARY_BTN,
                 TemplateId.CLEAR_BANNER
@@ -2007,7 +1985,6 @@ class AutomationEngine(
                 TemplateId.RESULT_OK_BTN,
                 TemplateId.MODAL_OK_BTN,
                 TemplateId.LIBRARY_HEADER,
-                TemplateId.NO_QUESTS_LEFT,
                 TemplateId.DIFFICULTY_DETAIL_BTN,
                 TemplateId.SOLO_PLAY_BTN,
                 TemplateId.HELPER_SCREEN_HEADER,
@@ -2024,8 +2001,7 @@ class AutomationEngine(
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
                 TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
                 TemplateId.HOME_ADVENTURE_BTN,
-                TemplateId.ADVENTURE_LIBRARY_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN
+                TemplateId.ADVENTURE_LIBRARY_BTN
             )),
             FarmState.SELECT_DIFFICULTY to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.LIBRARY_HEADER,
@@ -2033,8 +2009,7 @@ class AutomationEngine(
                 TemplateId.CLEARED_STAMP,
                 TemplateId.SOLO_PLAY_BTN,
                 TemplateId.LOW_STAMINA_POPUP,
-                TemplateId.HELPER_SCREEN_HEADER,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN
+                TemplateId.HELPER_SCREEN_HEADER
             )),
             FarmState.SELECT_MODE to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.SOLO_PLAY_BTN,
@@ -2042,8 +2017,7 @@ class AutomationEngine(
                 TemplateId.HELPER_SCREEN_HEADER,
                 TemplateId.START_QUEST_BTN,
                 TemplateId.DIFFICULTY_DETAIL_BTN,
-                TemplateId.LIBRARY_HEADER,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN
+                TemplateId.LIBRARY_HEADER
             )),
             FarmState.PRE_ENTRY_GUARDRAILS to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.RESULT_OK_BTN,
@@ -2052,15 +2026,13 @@ class AutomationEngine(
                 TemplateId.USE_STAMINA_MIN_BTN,
                 TemplateId.HELPER_SCREEN_HEADER,
                 TemplateId.START_QUEST_BTN,
-                TemplateId.SOLO_PLAY_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN
+                TemplateId.SOLO_PLAY_BTN
             )),
             FarmState.SELECT_HELPER to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.HELPER_SCREEN_HEADER,
                 TemplateId.LOW_STAMINA_POPUP,
                 TemplateId.START_QUEST_BTN,
-                TemplateId.SOLO_PLAY_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN
+                TemplateId.SOLO_PLAY_BTN
             )),
             FarmState.CONFIRM_DECK to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.START_QUEST_BTN,
@@ -2070,8 +2042,7 @@ class AutomationEngine(
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.BATTLE_MENU_BTN,
                 TemplateId.STAGE_TIP_POPUP,
-                TemplateId.MODAL_OK_BTN,
-                TemplateId.FRIEND_REQUEST_CANCEL_BTN
+                TemplateId.MODAL_OK_BTN
             ))
         )
 

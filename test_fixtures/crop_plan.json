@@ -193,6 +193,27 @@
       "y": 276,
       "w": 236,
       "h": 42
+    },
+    "INSUFFICIENT_POINTS_POPUP": {
+      "source_image": "31_popup_insufficient_points.png",
+      "x": 168,
+      "y": 206,
+      "w": 204,
+      "h": 48
+    },
+    "USE_GOLDEN_BELL_BTN": {
+      "source_image": "31_popup_insufficient_points.png",
+      "x": 402,
+      "y": 807,
+      "w": 48,
+      "h": 52
+    },
+    "EXTRA_CHANCE_FINAL_CONFIRM_BTN": {
+      "source_image": "32_popup_ex_final_confirm.png",
+      "x": 136,
+      "y": 608,
+      "w": 66,
+      "h": 31
     }
   }
 }

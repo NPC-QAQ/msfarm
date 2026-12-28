@@ -108,7 +108,7 @@ class TemplateRepository(context: Context) {
     }.getOrDefault(false)
 
     companion object {
-        const val BUNDLED_ASSET_VERSION = 6
+        const val BUNDLED_ASSET_VERSION = 7
         private const val META_KEY_BUNDLED_VERSION = "_bundledAssetVersion"
         private const val META_KEY_APK_UPDATE_TIME = "_bundledApkUpdateTimeMs"
 
@@ -122,7 +122,7 @@ class TemplateRepository(context: Context) {
             TemplateId.RESULT_OK_BTN to NormalizedRect(0.3481f, 0.9344f, 0.6519f, 0.9865f),
             TemplateId.BATTLE_MENU_BTN to NormalizedRect(0.9000f, 0.8917f, 0.9852f, 0.9396f),
             TemplateId.DIFFICULTY_DETAIL_BTN to NormalizedRect(0.7870f, 0.4427f, 0.8981f, 0.5052f),
-            // Auxiliary, recovery & safety guardrail templates (18)
+            // Auxiliary, recovery & safety guardrail templates (21)
             TemplateId.MODAL_OK_BTN to NormalizedRect(0.3796f, 0.6083f, 0.6204f, 0.6531f),
             TemplateId.HOME_ADVENTURE_BTN to NormalizedRect(0.4111f, 0.7604f, 0.5889f, 0.8229f),
             TemplateId.ADVENTURE_LIBRARY_BTN to NormalizedRect(0.3778f, 0.4542f, 0.6222f, 0.4875f),
@@ -140,7 +140,10 @@ class TemplateRepository(context: Context) {
             TemplateId.MIRACLE_CAN_POPUP to NormalizedRect(0.3630f, 0.3438f, 0.6407f, 0.4708f),
             TemplateId.CONTINUE_POPUP to NormalizedRect(0.2889f, 0.3583f, 0.7000f, 0.4062f),
             TemplateId.CONTINUE_CAN_POPUP to NormalizedRect(0.3407f, 0.3125f, 0.6593f, 0.3646f),
-            TemplateId.STAGE_TIP_POPUP to NormalizedRect(0.2852f, 0.2875f, 0.7222f, 0.3313f)
+            TemplateId.STAGE_TIP_POPUP to NormalizedRect(0.2852f, 0.2875f, 0.7222f, 0.3313f),
+            TemplateId.INSUFFICIENT_POINTS_POPUP to NormalizedRect(0.3111f, 0.2146f, 0.6889f, 0.2646f),
+            TemplateId.USE_GOLDEN_BELL_BTN to NormalizedRect(0.7444f, 0.8406f, 0.8333f, 0.8948f),
+            TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN to NormalizedRect(0.2519f, 0.6333f, 0.3741f, 0.6656f)
         )
 
         val BUNDLED_TEMPLATE_IDS: Set<TemplateId> = BUNDLED_DEFAULT_TEMPLATES.map { it.first }.toSet()

@@ -33,7 +33,6 @@ class SettingsRepository(private val context: Context) {
         val AUTO_USE_GOLDEN_BELL = booleanPreferencesKey("auto_use_golden_bell")
         val REWARD_SKIP_SPEED = stringPreferencesKey("reward_skip_speed")
         val PAUSE_ON_BOX_FULL = booleanPreferencesKey("pause_on_box_full")
-        val DATE_RESET_GUARD = booleanPreferencesKey("date_reset_guard")
         val MAX_RUNS = intPreferencesKey("max_runs")
         val ORBS_PER_CLEAR = intPreferencesKey("orbs_per_clear")
         val MATCH_THRESHOLD = floatPreferencesKey("match_threshold")
@@ -79,7 +78,6 @@ class SettingsRepository(private val context: Context) {
             staminaMode = stamina,
             autoUseGoldenBell = prefs[Keys.AUTO_USE_GOLDEN_BELL] ?: true,
             pauseOnBoxFull = prefs[Keys.PAUSE_ON_BOX_FULL] ?: true,
-            dateResetGuard = prefs[Keys.DATE_RESET_GUARD] ?: true,
             maxRuns = (prefs[Keys.MAX_RUNS] ?: 0).let { if (it == 30) 0 else it },
             orbsPerClear = prefs[Keys.ORBS_PER_CLEAR] ?: 1,
             matchThreshold = prefs[Keys.MATCH_THRESHOLD] ?: 0.85f,
@@ -99,7 +97,6 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.AUTO_USE_GOLDEN_BELL] = next.autoUseGoldenBell
             prefs[Keys.REWARD_SKIP_SPEED] = next.rewardSkipSpeed.name
             prefs[Keys.PAUSE_ON_BOX_FULL] = next.pauseOnBoxFull
-            prefs[Keys.DATE_RESET_GUARD] = next.dateResetGuard
             prefs[Keys.MAX_RUNS] = next.maxRuns
             prefs[Keys.ORBS_PER_CLEAR] = next.orbsPerClear
             prefs[Keys.MATCH_THRESHOLD] = next.matchThreshold

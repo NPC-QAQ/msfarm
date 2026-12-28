@@ -531,14 +531,6 @@ private fun EfficiencySettingsScreen(
                     }
                 )
                 SettingSwitchRow(
-                    title = "04:00 換日偵測保護",
-                    subtitle = "偵測到日期變更提示時安全暫停",
-                    checked = settings.dateResetGuard,
-                    onCheckedChange = { c ->
-                        scope.launch { runtime.settingsRepository.updateSettings { it.copy(dateResetGuard = c) } }
-                    }
-                )
-                SettingSwitchRow(
                     title = "絕級統計模式（每場 +2 寶珠）",
                     subtitle = "開啟後每過一關預估統計 +2 顆寶珠（預設 +1）",
                     checked = settings.orbsPerClear == 2,
@@ -698,9 +690,6 @@ private fun TemplateProfileManagerScreen(
             TemplateId.USE_GOLDEN_BELL_BTN,
             TemplateId.GOLDEN_BELL_ZERO_PT_OPTION,
             TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
-            TemplateId.DATE_CHANGE_POPUP,
-            TemplateId.FRIEND_REQUEST_CANCEL_BTN,
-            TemplateId.NO_QUESTS_LEFT,
             TemplateId.GIVE_UP_BTN,
             TemplateId.CONTINUE_POPUP,
             TemplateId.CLEAR_BANNER

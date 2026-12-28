@@ -113,7 +113,6 @@ object ProfileArchiveManager {
             put("staminaMode", s.staminaMode.name)
             put("autoUseGoldenBell", s.autoUseGoldenBell)
             put("pauseOnBoxFull", s.pauseOnBoxFull)
-            put("dateResetGuard", s.dateResetGuard)
             put("maxRuns", s.maxRuns)
             put("orbsPerClear", s.orbsPerClear)
             put("matchThreshold", s.matchThreshold.toDouble())
@@ -175,7 +174,6 @@ object ProfileArchiveManager {
                 ?: StaminaMode.USE_STAMINA_MIN,
             autoUseGoldenBell = sObj.optBoolean("autoUseGoldenBell", true),
             pauseOnBoxFull = sObj.optBoolean("pauseOnBoxFull", true),
-            dateResetGuard = sObj.optBoolean("dateResetGuard", true),
             maxRuns = sObj.optInt("maxRuns", 0),
             orbsPerClear = sObj.optInt("orbsPerClear", 1),
             matchThreshold = sObj.optDouble("matchThreshold", 0.85).toFloat(),

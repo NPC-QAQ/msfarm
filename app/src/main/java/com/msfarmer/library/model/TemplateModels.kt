@@ -152,12 +152,6 @@ enum class TemplateId(
         TemplateCategory.SAFETY_GUARDRAILS,
         NormalizedRect(0.15f, 0.10f, 0.85f, 0.45f)
     ),
-    FRIEND_REQUEST_CANCEL_BTN(
-        "好友申請「取消 / 不申請」",
-        "框選過關後申請好友視窗的「取消」或「不申請」按鈕",
-        TemplateCategory.SAFETY_GUARDRAILS,
-        NormalizedRect(0.05f, 0.50f, 0.95f, 0.88f)
-    ),
 
     // 4. Auxiliary
     CONFIRM_YES_BTN(
@@ -165,18 +159,6 @@ enum class TemplateId(
         "框選放棄、退出冒險或使用體力罐二次確認的「是」按鈕",
         TemplateCategory.AUXILIARY,
         NormalizedRect(0.10f, 0.44f, 0.92f, 0.86f)
-    ),
-    DATE_CHANGE_POPUP(
-        "日期已變更 / 返回標題",
-        "框選跨日 04:00 換日提示視窗（偵測到立即安全暫停）",
-        TemplateCategory.AUXILIARY,
-        NormalizedRect(0.12f, 0.25f, 0.88f, 0.65f)
-    ),
-    NO_QUESTS_LEFT(
-        "無可領取關卡提示",
-        "框選篩選後清單為空時的提示文字",
-        TemplateCategory.AUXILIARY,
-        NormalizedRect(0.10f, 0.30f, 0.90f, 0.68f)
     ),
     CONTINUE_POPUP(
         "敗北 / 要接關嗎彈窗",

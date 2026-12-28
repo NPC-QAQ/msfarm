@@ -82,8 +82,8 @@ class VisionReplayHarnessTest {
             "09_in_combat_1p_ss_glow.png" to setOf(TemplateId.BATTLE_LABEL_ANCHOR),
             "10_home_screen.png" to setOf(TemplateId.HOME_ADVENTURE_BTN),
             "11_adventure_hub.png" to setOf(TemplateId.ADVENTURE_LIBRARY_BTN),
-            "12_ex_stage_popup.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
-            "13_ex_stage_confirm_give_up.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN),
+            "12_ex_stage_popup.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN, TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN),
+            "13_ex_stage_confirm_give_up.png" to setOf(TemplateId.EXTRA_CHANCE_GIVE_UP_BTN, TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN),
             "14_in_combat_4p_top_wall.png" to setOf(TemplateId.IN_BATTLE_ANCHOR, TemplateId.BATTLE_LABEL_ANCHOR),
             "15_popup_box_full.png" to setOf(TemplateId.BOX_FULL_POPUP),
             "16_popup_low_stamina.png" to setOf(TemplateId.LOW_STAMINA_POPUP, TemplateId.USE_STAMINA_MIN_BTN),
@@ -135,6 +135,15 @@ class VisionReplayHarnessTest {
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.BATTLE_MENU_BTN
+            ),
+            "31_popup_insufficient_points.png" to setOf(
+                TemplateId.INSUFFICIENT_POINTS_POPUP,
+                TemplateId.USE_GOLDEN_BELL_BTN,
+                TemplateId.MODAL_OK_BTN
+            ),
+            "32_popup_ex_final_confirm.png" to setOf(
+                TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
+                TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN
             )
         )
 
@@ -163,7 +172,8 @@ class VisionReplayHarnessTest {
             "26_popup_miracle_can.png" to FarmState.IN_COMBAT,
             "27_popup_continue_defeat.png" to FarmState.IN_COMBAT,
             "28_popup_continue_can.png" to FarmState.IN_COMBAT,
-            "29_popup_stage_tip.png" to FarmState.IN_COMBAT
+            "29_popup_stage_tip.png" to FarmState.IN_COMBAT,
+            "32_popup_ex_final_confirm.png" to FarmState.POST_QUEST_RESULTS
         )
 
         // Optional manifest.json mapping fixture filename -> expectedSlot (1..4)
