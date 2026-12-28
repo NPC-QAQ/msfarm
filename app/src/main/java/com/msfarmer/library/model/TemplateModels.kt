@@ -134,6 +134,12 @@ enum class TemplateId(
         TemplateCategory.SAFETY_GUARDRAILS,
         NormalizedRect(0.12f, 0.20f, 0.88f, 0.55f)
     ),
+    MIRACLE_CAN_POPUP(
+        "奇蹟罐復活彈窗（自動點否）",
+        "框選敗北時的「奇蹟罐 / 要使用奇蹟罐回復全部HP嗎？」標題與內文（勿框持有數與按鈕）",
+        TemplateCategory.SAFETY_GUARDRAILS,
+        NormalizedRect(0.18f, 0.30f, 0.82f, 0.54f)
+    ),
     INSUFFICIENT_POINTS_POPUP(
         "書庫點數不足彈窗",
         "框選「書庫點數不足」標題文字（偵測到後自動使用任選鈴或安全停止）",

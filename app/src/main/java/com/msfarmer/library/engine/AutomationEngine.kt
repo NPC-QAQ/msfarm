@@ -383,7 +383,7 @@ class AutomationEngine(
                     }
                     // Fallback if a simplified build jumps directly to confirmation modal
                     val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
-                    if (confirmYes != null && confirmYes.matched) {
+                    if (confirmYes != null && confirmYes.matched && matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true) {
                         performTap(
                             dispatcher,
                             NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY),
@@ -399,7 +399,7 @@ class AutomationEngine(
                 }
                 2 -> {
                     val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
-                    if (confirmYes != null && confirmYes.matched) {
+                    if (confirmYes != null && confirmYes.matched && matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true) {
                         performTap(
                             dispatcher,
                             NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY),
@@ -939,6 +939,15 @@ class AutomationEngine(
         frameDiff: Float,
         now: Long
     ) {
+        // Priority 0: Miracle Can defeat popup -> ALWAYS decline by tapping right-hand「否」
+        // BEFORE Priority 1 (CONFIRM_YES_BTN) so we can never accidentally spend a Miracle Can.
+        if (matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true) {
+            blacklistCurrentQuest("敗北（拒絕奇蹟罐）")
+            currentRunAborted = true
+            performTap(dispatcher, MIRACLE_CAN_NO_TAP_POINT, settings, now, "偵測到奇蹟罐視窗 → 嚴格點擊「否」")
+            return
+        }
+
         // Priority 1: Confirm Give Up / Auto-Retire confirmation dialog
         if (awaitingGiveUpConfirm || retireStage == 2) {
             val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
@@ -973,15 +982,22 @@ class AutomationEngine(
             return
         }
 
-        // Priority 2: Defeat / Continue popup -> STRICTLY tap GIVE_UP_BTN, NEVER continue with Orbs
+        // Priority 2: Defeat / Continue popup -> STRICTLY tap GIVE_UP_BTN (or CONFIRM_YES_BTN on「真的要放棄嗎？」), NEVER continue with Orbs
         val continuePopup = matches[TemplateId.CONTINUE_POPUP]
         val giveUpBtn = matches[TemplateId.GIVE_UP_BTN]
         if ((continuePopup != null && continuePopup.matched) || (giveUpBtn != null && giveUpBtn.matched)) {
-            if (giveUpBtn != null && giveUpBtn.matched) {
+            val targetBtn = giveUpBtn?.takeIf { it.matched }
+                ?: if (continuePopup?.matched == true) matches[TemplateId.CONFIRM_YES_BTN]?.takeIf { it.matched } else null
+            if (targetBtn != null) {
                 blacklistCurrentQuest("敗北放棄")
-                performTap(dispatcher, NormalizedPoint(giveUpBtn.centerNormX, giveUpBtn.centerNormY), settings, now, "偵測到敗北視窗 → 嚴格點擊「放棄」")
-                awaitingGiveUpConfirm = true
                 currentRunAborted = true
+                if (targetBtn.templateId == TemplateId.GIVE_UP_BTN) {
+                    performTap(dispatcher, NormalizedPoint(targetBtn.centerNormX, targetBtn.centerNormY), settings, now, "偵測到敗北視窗 → 嚴格點擊「放棄」")
+                    awaitingGiveUpConfirm = true
+                } else {
+                    performTap(dispatcher, NormalizedPoint(targetBtn.centerNormX, targetBtn.centerNormY), settings, now, "偵測到敗北放棄確認（「真的要放棄嗎？」）→ 嚴格點擊「是」")
+                    awaitingGiveUpConfirm = false
+                }
             } else {
                 logRepository.append(currentState, "偵測到敗北視窗，等待「放棄」按鈕（嚴禁接關）", "WARN")
             }
@@ -1034,7 +1050,8 @@ class AutomationEngine(
         val inBattle = matches[TemplateId.IN_BATTLE_ANCHOR]?.matched == true ||
             matches[TemplateId.BATTLE_LABEL_ANCHOR]?.matched == true ||
             matches[TemplateId.BATTLE_MENU_BTN]?.matched == true
-        val interruptPresent = matches[TemplateId.CONTINUE_POPUP]?.matched == true ||
+        val interruptPresent = matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true ||
+            matches[TemplateId.CONTINUE_POPUP]?.matched == true ||
             matches[TemplateId.CLEAR_BANNER]?.matched == true ||
             matches[TemplateId.RESULT_OK_BTN]?.matched == true
 
@@ -1045,7 +1062,8 @@ class AutomationEngine(
             // Instant IN_COMBAT -> POST_QUEST_RESULTS handoff:
             // Once at least 1 shot has been fired, if both battle anchors vanish for 2 consecutive
             // frames (~350-500ms) with no defeat/network/library screen, enter turbo result skipping immediately.
-            val noBlockingScreen = matches[TemplateId.CONTINUE_POPUP]?.matched != true &&
+            val noBlockingScreen = matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true &&
+                matches[TemplateId.CONTINUE_POPUP]?.matched != true &&
                 matches[TemplateId.GIVE_UP_BTN]?.matched != true &&
                 matches[TemplateId.NETWORK_ERROR_RETRY_BTN]?.matched != true &&
                 matches[TemplateId.LIBRARY_HEADER]?.matched != true
@@ -1453,9 +1471,56 @@ class AutomationEngine(
             return
         }
 
+        // Priority 1a: Miracle Can & Defeat / Give-Up guardrails (NEVER rapid-tap dead-zone or spend items/Orbs)
+        if (matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true) {
+            blacklistCurrentQuest("敗北（拒絕奇蹟罐）")
+            currentRunAborted = true
+            dispatcher.tap(MIRACLE_CAN_NO_TAP_POINT, nextPostQuestTapDurationMs())
+            lastActionAtMs = now
+            postQuestButtonCooldownUntilMs = now + 600L
+            logRepository.append(currentState, "結算期間偵測到奇蹟罐視窗 → 嚴格點擊「否」")
+            return
+        }
+        if (awaitingGiveUpConfirm && matches[TemplateId.CONFIRM_YES_BTN]?.matched == true) {
+            val yes = matches[TemplateId.CONFIRM_YES_BTN]!!
+            dispatcher.tap(NormalizedPoint(yes.centerNormX, yes.centerNormY), nextPostQuestTapDurationMs())
+            awaitingGiveUpConfirm = false
+            currentRunAborted = true
+            lastActionAtMs = now
+            postQuestButtonCooldownUntilMs = now + nextPostQuestButtonCooldownMs()
+            logRepository.append(currentState, "結算期間確認放棄冒險")
+            return
+        }
+        val defeatContinuePopup = matches[TemplateId.CONTINUE_POPUP]
+        val defeatGiveUpBtn = matches[TemplateId.GIVE_UP_BTN]
+        if (defeatContinuePopup?.matched == true || defeatGiveUpBtn?.matched == true) {
+            val targetBtn = defeatGiveUpBtn?.takeIf { it.matched }
+                ?: if (defeatContinuePopup?.matched == true) matches[TemplateId.CONFIRM_YES_BTN]?.takeIf { it.matched } else null
+            if (targetBtn != null) {
+                blacklistCurrentQuest("敗北放棄")
+                currentRunAborted = true
+                dispatcher.tap(NormalizedPoint(targetBtn.centerNormX, targetBtn.centerNormY), nextPostQuestTapDurationMs())
+                lastActionAtMs = now
+                postQuestButtonCooldownUntilMs = now + nextPostQuestButtonCooldownMs()
+                if (targetBtn.templateId == TemplateId.GIVE_UP_BTN) {
+                    awaitingGiveUpConfirm = true
+                    logRepository.append(currentState, "結算期間偵測到敗北視窗 → 嚴格點擊「放棄」")
+                } else {
+                    awaitingGiveUpConfirm = false
+                    logRepository.append(currentState, "結算期間偵測到敗北放棄確認（「真的要放棄嗎？」）→ 嚴格點擊「是」")
+                }
+            } else {
+                logRepository.append(currentState, "結算期間偵測到敗北視窗，等待「放棄」按鈕（嚴禁接關）", "WARN")
+            }
+            return
+        }
+
         // Priority 1b: Boss Warning / stage cut-in recovery -> if HP bar or BATTLE label reappears, bounce right back to IN_COMBAT!
         if ((matches[TemplateId.IN_BATTLE_ANCHOR]?.matched == true ||
                 matches[TemplateId.BATTLE_LABEL_ANCHOR]?.matched == true) &&
+            matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true &&
+            matches[TemplateId.CONTINUE_POPUP]?.matched != true &&
+            matches[TemplateId.GIVE_UP_BTN]?.matched != true &&
             matches[TemplateId.RESULT_OK_BTN]?.matched != true &&
             matches[TemplateId.CLEAR_SUMMARY_OK_LEFT]?.matched != true &&
             matches[TemplateId.MODAL_OK_BTN]?.matched != true &&
@@ -1898,6 +1963,7 @@ class AutomationEngine(
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.BATTLE_MENU_BTN,
                 TemplateId.RETIRE_QUEST_BTN,
+                TemplateId.MIRACLE_CAN_POPUP,
                 TemplateId.CONTINUE_POPUP,
                 TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_BANNER,
@@ -1910,6 +1976,9 @@ class AutomationEngine(
                 TemplateId.LIBRARY_HEADER,
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.MIRACLE_CAN_POPUP,
+                TemplateId.CONTINUE_POPUP,
+                TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
                 TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
@@ -1929,6 +1998,9 @@ class AutomationEngine(
                 TemplateId.START_QUEST_BTN,
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.MIRACLE_CAN_POPUP,
+                TemplateId.CONTINUE_POPUP,
+                TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_BANNER,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
@@ -2016,12 +2088,16 @@ class AutomationEngine(
         const val TURN1_FALLBACK_SWEEP_ANGLE_DEG = 7.5
         val CYCLE_ANGLES_DEG = listOf(35.0, 145.0, 50.0, 130.0, 28.0, 152.0)
         val SAFE_TOP_NEUTRAL_SKIP = NormalizedPoint(0.50f, 0.14f)
+        val MIRACLE_CAN_NO_TAP_POINT = NormalizedPoint(0.688f, 0.641f)
 
         /**
          * Pure state classifier respecting priority: SELECT_DIFFICULTY is always evaluated
          * BEFORE LIBRARY_LIST because LIBRARY_HEADER remains visible while the drawer is open.
          */
         fun inferScreenState(matches: Map<TemplateId, MatchResult>): FarmState? = when {
+            matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true ||
+                matches[TemplateId.CONTINUE_POPUP]?.matched == true ||
+                matches[TemplateId.GIVE_UP_BTN]?.matched == true -> FarmState.IN_COMBAT
             matches[TemplateId.CLEAR_BANNER]?.matched == true ||
                 matches[TemplateId.RESULT_OK_BTN]?.matched == true ||
                 matches[TemplateId.CLEAR_SUMMARY_OK_LEFT]?.matched == true ||

@@ -165,6 +165,20 @@
       "y": 445,
       "w": 440,
       "h": 40
+    },
+    "MIRACLE_CAN_POPUP": {
+      "source_image": "26_popup_miracle_can.png",
+      "x": 196,
+      "y": 330,
+      "w": 150,
+      "h": 122
+    },
+    "CONTINUE_POPUP": {
+      "source_image": "27_popup_continue_defeat.png",
+      "x": 156,
+      "y": 344,
+      "w": 222,
+      "h": 46
     }
   }
 }

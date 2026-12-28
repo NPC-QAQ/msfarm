@@ -107,6 +107,20 @@ class VisionReplayHarnessTest {
             "30_golden_bell_menu.png" to setOf(
                 TemplateId.LIBRARY_HEADER,
                 TemplateId.GOLDEN_BELL_ZERO_PT_OPTION
+            ),
+            "26_popup_miracle_can.png" to setOf(
+                TemplateId.MIRACLE_CAN_POPUP,
+                TemplateId.CONFIRM_YES_BTN,
+                TemplateId.IN_BATTLE_ANCHOR,
+                TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.BATTLE_MENU_BTN
+            ),
+            "27_popup_continue_defeat.png" to setOf(
+                TemplateId.CONTINUE_POPUP,
+                TemplateId.CONFIRM_YES_BTN,
+                TemplateId.IN_BATTLE_ANCHOR,
+                TemplateId.BATTLE_LABEL_ANCHOR,
+                TemplateId.BATTLE_MENU_BTN
             )
         )
 
@@ -131,7 +145,9 @@ class VisionReplayHarnessTest {
             "14_in_combat_4p_top_wall.png" to FarmState.IN_COMBAT,
             "18_in_combat_stage_clear_banner.png" to FarmState.POST_QUEST_RESULTS,
             "25_cleared_stamp.png" to FarmState.SELECT_DIFFICULTY,
-            "30_golden_bell_menu.png" to FarmState.LIBRARY_LIST
+            "30_golden_bell_menu.png" to FarmState.LIBRARY_LIST,
+            "26_popup_miracle_can.png" to FarmState.IN_COMBAT,
+            "27_popup_continue_defeat.png" to FarmState.IN_COMBAT
         )
 
         // Optional manifest.json mapping fixture filename -> expectedSlot (1..4)
@@ -197,6 +213,83 @@ class VisionReplayHarnessTest {
                     failures.add(
                         "$fileName USE_STAMINA_MIN_BTN score=${"%.3f".format(staminaScore)} < ${AutomationEngine.STAMINA_MIN_HIGH_CONFIDENCE}"
                     )
+                }
+            }
+
+            if (fileName == "26_popup_miracle_can.png") {
+                val taps = mutableListOf<NormalizedPoint>()
+                val fakeDispatcher = object : com.msfarmer.library.accessibility.GestureDispatcher {
+                    override fun isReady(): Boolean = true
+                    override suspend fun tap(point: NormalizedPoint, durationMs: Long): Boolean {
+                        taps.add(point); return true
+                    }
+                    override suspend fun longPress(point: NormalizedPoint, durationMs: Long): Boolean {
+                        taps.add(point); return true
+                    }
+                    override suspend fun swipe(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean = true
+                    override suspend fun slingshotDrag(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean = true
+                }
+                val miracleEngine = AutomationEngine(
+                    frameProvider = { rawFrame },
+                    templatesProvider = { templates },
+                    settingsProvider = { com.msfarmer.library.model.AppSettings() },
+                    tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+                    gestureDispatcherProvider = { fakeDispatcher },
+                    frameMatcher = com.msfarmer.library.engine.FrameMatcher { _, _, _ -> results.toMap() },
+                    logRepository = com.msfarmer.library.data.LogRepository(),
+                    onAlert = { _, _ -> },
+                    sleeper = { _ -> }
+                )
+                val stField = AutomationEngine::class.java.getDeclaredField("currentState").apply { isAccessible = true }
+                stField.set(miracleEngine, FarmState.IN_COMBAT)
+                kotlinx.coroutines.runBlocking { miracleEngine.runSingleTick() }
+                val expectedNo = AutomationEngine.MIRACLE_CAN_NO_TAP_POINT
+                if (taps.size != 1 || abs(taps[0].x - expectedNo.x) > 0.01f || abs(taps[0].y - expectedNo.y) > 0.01f) {
+                    failures.add("$fileName expected exactly 1 tap on NO $expectedNo, got $taps")
+                }
+            }
+
+            if (fileName == "27_popup_continue_defeat.png") {
+                val continueScore = results[TemplateId.CONTINUE_POPUP]?.score ?: 0f
+                val confirmYesMatch = results[TemplateId.CONFIRM_YES_BTN]
+                val confirmYesScore = confirmYesMatch?.score ?: 0f
+                if (continueScore < 0.88f) {
+                    failures.add("$fileName CONTINUE_POPUP score=${"%.3f".format(continueScore)} < 0.880")
+                }
+                if (confirmYesScore < 0.88f) {
+                    failures.add("$fileName CONFIRM_YES_BTN score=${"%.3f".format(confirmYesScore)} < 0.880")
+                }
+                val taps = mutableListOf<NormalizedPoint>()
+                val fakeDispatcher = object : com.msfarmer.library.accessibility.GestureDispatcher {
+                    override fun isReady(): Boolean = true
+                    override suspend fun tap(point: NormalizedPoint, durationMs: Long): Boolean {
+                        taps.add(point); return true
+                    }
+                    override suspend fun longPress(point: NormalizedPoint, durationMs: Long): Boolean {
+                        taps.add(point); return true
+                    }
+                    override suspend fun swipe(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean = true
+                    override suspend fun slingshotDrag(start: NormalizedPoint, end: NormalizedPoint, durationMs: Long): Boolean = true
+                }
+                val defeatEngine = AutomationEngine(
+                    frameProvider = { rawFrame },
+                    templatesProvider = { templates },
+                    settingsProvider = { com.msfarmer.library.model.AppSettings() },
+                    tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+                    gestureDispatcherProvider = { fakeDispatcher },
+                    frameMatcher = com.msfarmer.library.engine.FrameMatcher { _, _, _ -> results.toMap() },
+                    logRepository = com.msfarmer.library.data.LogRepository(),
+                    onAlert = { _, _ -> },
+                    sleeper = { _ -> }
+                )
+                val stField = AutomationEngine::class.java.getDeclaredField("currentState").apply { isAccessible = true }
+                stField.set(defeatEngine, FarmState.IN_COMBAT)
+                kotlinx.coroutines.runBlocking { defeatEngine.runSingleTick() }
+                if (confirmYesMatch == null || taps.size != 1 ||
+                    abs(taps[0].x - confirmYesMatch.centerNormX) > 0.01f ||
+                    abs(taps[0].y - confirmYesMatch.centerNormY) > 0.01f
+                ) {
+                    failures.add("$fileName expected exactly 1 tap on CONFIRM_YES_BTN (${confirmYesMatch?.centerNormX},${confirmYesMatch?.centerNormY}), got $taps")
                 }
             }
 
