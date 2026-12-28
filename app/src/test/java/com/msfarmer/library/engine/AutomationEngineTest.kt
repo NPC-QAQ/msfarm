@@ -598,11 +598,11 @@ class AutomationEngineTest {
         engine.runSingleTick()
         assertEquals("Must tap bottom-right Golden Bell, NOT OK", NormalizedPoint(0.79f, 0.81f), dispatcher.taps.last())
 
-        // Step 2: Golden Bell picker -> tap 全屬性的書庫點數消耗0
+        // Step 2: Golden Bell picker -> tap right-side green 使用 button on 全屬性的書庫點數消耗0 row
         matches().clear()
         matches() += matched(TemplateId.GOLDEN_BELL_ZERO_PT_OPTION, 0.50f, 0.44f, 0.93f)
         engine.runSingleTick()
-        assertEquals(NormalizedPoint(0.50f, 0.44f), dispatcher.taps.last())
+        assertEquals(NormalizedPoint(0.85f, 0.44f), dispatcher.taps.last())
 
         // Step 3: Confirmation modal -> tap 是
         matches().clear()
