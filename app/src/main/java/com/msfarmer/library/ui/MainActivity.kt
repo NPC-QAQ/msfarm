@@ -531,14 +531,6 @@ private fun EfficiencySettingsScreen(
                     }
                 )
                 SettingSwitchRow(
-                    title = "連線錯誤自動重試（最多 5 次）",
-                    subtitle = "自動點擊重試按鈕避免中斷",
-                    checked = settings.autoRetryNetwork,
-                    onCheckedChange = { c ->
-                        scope.launch { runtime.settingsRepository.updateSettings { it.copy(autoRetryNetwork = c) } }
-                    }
-                )
-                SettingSwitchRow(
                     title = "04:00 換日偵測保護",
                     subtitle = "偵測到日期變更提示時安全暫停",
                     checked = settings.dateResetGuard,
@@ -706,7 +698,6 @@ private fun TemplateProfileManagerScreen(
             TemplateId.USE_GOLDEN_BELL_BTN,
             TemplateId.GOLDEN_BELL_ZERO_PT_OPTION,
             TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN,
-            TemplateId.NETWORK_ERROR_RETRY_BTN,
             TemplateId.DATE_CHANGE_POPUP,
             TemplateId.FRIEND_REQUEST_CANCEL_BTN,
             TemplateId.NO_QUESTS_LEFT,

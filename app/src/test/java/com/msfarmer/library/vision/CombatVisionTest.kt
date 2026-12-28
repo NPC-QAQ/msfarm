@@ -352,6 +352,23 @@ class CombatVisionTest {
         assertEquals("Full-arena combo flash must reset consecutiveStillFrames", 0, tracker.consecutiveStillFrames)
     }
 
+    @Test
+    fun pickBest4PTargetChoosesClosestAllyInPixelSpaceOverHigherGlyphScore() {
+        val cv = CombatVision()
+        val active = NormalizedPoint(0.20f, 0.50f)
+        // Candidate A is closer in true pixel space (540x960) with lower glyph confidence (0.45f).
+        val closeLowerScore = NormalizedPoint(0.32f, 0.52f)
+        // Candidate B is farther in pixel space with higher glyph confidence (0.98f).
+        val farHigherScore = NormalizedPoint(0.82f, 0.25f)
+        val chosen = cv.pickBest4PTarget(
+            activePoint = active,
+            candidates = listOf(farHigherScore to 0.98f, closeLowerScore to 0.45f),
+            screenWidth = 540,
+            screenHeight = 960
+        )
+        assertEquals(closeLowerScore, chosen)
+    }
+
     private fun buildSyntheticBadgeFrame(bgR: Int, bgG: Int, bgB: Int): RgbImage {
         val w = 540
         val h = 960

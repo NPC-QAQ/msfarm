@@ -96,6 +96,7 @@ class AutomationEngine(
     private var questStartedAtMs: Long = 0L
     private var lastActionAtMs: Long = 0L
     private var lastConfirmDeckTapAtMs: Long = 0L
+    private var lastStageTipTapAtMs: Long = 0L
     private var lastNavTapAtMs: Long = 0L
     private var lastCombatShotAtMs: Long = 0L
     private var lastHighMotionAtMs: Long = 0L
@@ -115,7 +116,6 @@ class AutomationEngine(
     private var currentTurnCount: Int = 0
     private var expectedSlot: Int = 1 // 1..4 (1P -> 2P -> 3P -> 4P)
     private var consecutiveLowDiffShots: Int = 0
-    private var networkRetryCount: Int = 0
     private var consecutiveStagnantScrolls: Int = 0
     private var shotCycleIndex: Int = 0
 
@@ -196,7 +196,6 @@ class AutomationEngine(
         val now = clockMs()
         stateEnteredAtMs = now
         watchdogDismissAttempted = false
-        networkRetryCount = 0
         logRepository.append(currentState, "繼續執行 [STATE] from=PAUSED to=${currentState.name}")
         publishSnapshot(isRunning = true, isPaused = false, reason = "運作中")
     }
@@ -264,7 +263,7 @@ class AutomationEngine(
 
         val templates = templatesProvider()
         val includeOkButtons = (goldenBellStage == 3) ||
-            (currentState == FarmState.IN_COMBAT && currentTurnCount >= 1)
+            (currentState == FarmState.IN_COMBAT)
         val scopedTemplates = relevantTemplatesForState(currentState, templates, includeOkButtons)
         val frameDiff = frameDiffDetector.computeDiffAndUpdate(frame)
         val preparedFrame: RgbImage?
@@ -324,28 +323,7 @@ class AutomationEngine(
             return true
         }
 
-        // 2. Network Error Auto-Retry (up to 5 times)
-        val netRetry = matches[TemplateId.NETWORK_ERROR_RETRY_BTN]
-        if (netRetry != null && netRetry.matched) {
-            if (settings.autoRetryNetwork && networkRetryCount < MAX_NETWORK_RETRIES) {
-                networkRetryCount++
-                performTap(
-                    dispatcher,
-                    NormalizedPoint(netRetry.centerNormX, netRetry.centerNormY),
-                    settings,
-                    now,
-                    "偵測到連線錯誤，自動點擊重試 ($networkRetryCount/$MAX_NETWORK_RETRIES)"
-                )
-                return true
-            } else {
-                pauseWithAlert("連線錯誤已暫停", "連續網路重試達上限 ($MAX_NETWORK_RETRIES 次)，請檢查網路連線")
-                return true
-            }
-        } else {
-            networkRetryCount = 0
-        }
-
-        // 3. Monster Box Full -> HARD GUARDRAIL: Pause + Alert, NEVER expand with orbs
+        // 2. Monster Box Full -> HARD GUARDRAIL: Pause + Alert, NEVER expand with orbs
         if (matches[TemplateId.BOX_FULL_POPUP]?.matched == true) {
             if (settings.pauseOnBoxFull) {
                 pauseWithAlert("怪物箱已滿", "怪物箱已滿，請先整理怪物箱（絕不使用寶珠擴充）")
@@ -383,7 +361,11 @@ class AutomationEngine(
                     }
                     // Fallback if a simplified build jumps directly to confirmation modal
                     val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
-                    if (confirmYes != null && confirmYes.matched && matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true) {
+                    if (confirmYes != null &&
+                        confirmYes.matched &&
+                        matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true &&
+                        matches[TemplateId.CONTINUE_CAN_POPUP]?.matched != true
+                    ) {
                         performTap(
                             dispatcher,
                             NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY),
@@ -399,7 +381,11 @@ class AutomationEngine(
                 }
                 2 -> {
                     val confirmYes = matches[TemplateId.CONFIRM_YES_BTN]
-                    if (confirmYes != null && confirmYes.matched && matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true) {
+                    if (confirmYes != null &&
+                        confirmYes.matched &&
+                        matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true &&
+                        matches[TemplateId.CONTINUE_CAN_POPUP]?.matched != true
+                    ) {
                         performTap(
                             dispatcher,
                             NormalizedPoint(confirmYes.centerNormX, confirmYes.centerNormY),
@@ -617,23 +603,6 @@ class AutomationEngine(
         dispatcher: GestureDispatcher,
         now: Long
     ) {
-        // ★5以下限制 auto-skip & blacklist when template is configured
-        if (matches[TemplateId.STAR5_RESTRICTION_BADGE]?.matched == true) {
-            blacklistCurrentQuest("★5以下限制")
-            drawerTimeoutQuestHash = null
-            consecutiveDrawerTimeouts = 0
-            val cancelBtn = matches[TemplateId.MODAL_OK_BTN]?.takeIf { it.matched }
-                ?: matches[TemplateId.RESULT_OK_BTN]?.takeIf { it.matched }
-            val cancelPt = if (cancelBtn != null) {
-                NormalizedPoint(cancelBtn.centerNormX, cancelBtn.centerNormY)
-            } else {
-                NormalizedPoint(0.15f, 0.12f)
-            }
-            performTap(dispatcher, cancelPt, settings, now, "略過 ★5以下限制關卡並返回列表")
-            transitionTo(FarmState.LIBRARY_LIST, "已將 ★5以下限制關卡加入黑名單")
-            return
-        }
-
         if (matches[TemplateId.SOLO_PLAY_BTN]?.matched == true) {
             drawerTimeoutQuestHash = null
             consecutiveDrawerTimeouts = 0
@@ -888,6 +857,17 @@ class AutomationEngine(
             return
         }
 
+        if (matches[TemplateId.STAGE_TIP_POPUP]?.matched == true) {
+            enterCombat(now)
+            val okPt = matches[TemplateId.MODAL_OK_BTN]?.takeIf { it.matched }
+                ?.let { NormalizedPoint(it.centerNormX, it.centerNormY) }
+                ?: STAGE_TIP_OK_TAP_POINT
+            performTap(dispatcher, okPt, settings, now, "偵測到「攻略關卡的關鍵」教學彈窗 → 點擊 OK（留在戰鬥中）")
+            lastStageTipTapAtMs = now
+            stateEnteredAtMs = now
+            return
+        }
+
         val startBtn = matches[TemplateId.START_QUEST_BTN]
         if (startBtn != null && startBtn.matched) {
             if (now - lastConfirmDeckTapAtMs >= CONFIRM_DECK_TAP_COOLDOWN_MS) {
@@ -914,6 +894,7 @@ class AutomationEngine(
         retireStage = 0
         retireStageEnteredAtMs = 0L
         lastConfirmDeckTapAtMs = 0L
+        lastStageTipTapAtMs = 0L
         helperSelectAttempt = 0
         currentTurnCount = 0
         expectedSlot = 1
@@ -939,12 +920,34 @@ class AutomationEngine(
         frameDiff: Float,
         now: Long
     ) {
-        // Priority 0: Miracle Can defeat popup -> ALWAYS decline by tapping right-hand「否」
-        // BEFORE Priority 1 (CONFIRM_YES_BTN) so we can never accidentally spend a Miracle Can.
+        // Priority 0: Miracle Can / Continue Can defeat popups -> ALWAYS decline by tapping right-hand「否」
+        // BEFORE Priority 1 (CONFIRM_YES_BTN) so we can never accidentally spend a Miracle Can or Continue Can.
         if (matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true) {
             blacklistCurrentQuest("敗北（拒絕奇蹟罐）")
             currentRunAborted = true
             performTap(dispatcher, MIRACLE_CAN_NO_TAP_POINT, settings, now, "偵測到奇蹟罐視窗 → 嚴格點擊「否」")
+            return
+        }
+        if (matches[TemplateId.CONTINUE_CAN_POPUP]?.matched == true) {
+            blacklistCurrentQuest("敗北（拒絕接關罐）")
+            currentRunAborted = true
+            performTap(dispatcher, CONTINUE_CAN_NO_TAP_POINT, settings, now, "偵測到接關罐視窗 → 嚴格點擊「否」")
+            return
+        }
+
+        // Priority 0b: Stage gimmick tutorial popup（「攻略關卡的關鍵」）-> tap MODAL_OK_BTN directly in-place & stay in IN_COMBAT
+        if (matches[TemplateId.STAGE_TIP_POPUP]?.matched == true ||
+            (currentTurnCount == 0 && matches[TemplateId.MODAL_OK_BTN]?.matched == true)
+        ) {
+            playfieldSettlement.reset()
+            stateEnteredAtMs = now
+            if (now - lastStageTipTapAtMs >= 600L) {
+                val okPt = matches[TemplateId.MODAL_OK_BTN]?.takeIf { it.matched }
+                    ?.let { NormalizedPoint(it.centerNormX, it.centerNormY) }
+                    ?: STAGE_TIP_OK_TAP_POINT
+                performTap(dispatcher, okPt, settings, now, "偵測到「攻略關卡的關鍵」教學彈窗 → 點擊 OK（留在戰鬥中）")
+                lastStageTipTapAtMs = now
+            }
             return
         }
 
@@ -1051,6 +1054,8 @@ class AutomationEngine(
             matches[TemplateId.BATTLE_LABEL_ANCHOR]?.matched == true ||
             matches[TemplateId.BATTLE_MENU_BTN]?.matched == true
         val interruptPresent = matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true ||
+            matches[TemplateId.CONTINUE_CAN_POPUP]?.matched == true ||
+            matches[TemplateId.STAGE_TIP_POPUP]?.matched == true ||
             matches[TemplateId.CONTINUE_POPUP]?.matched == true ||
             matches[TemplateId.CLEAR_BANNER]?.matched == true ||
             matches[TemplateId.RESULT_OK_BTN]?.matched == true
@@ -1061,11 +1066,12 @@ class AutomationEngine(
             consecutiveStationaryBadgeFrames = 0
             // Instant IN_COMBAT -> POST_QUEST_RESULTS handoff:
             // Once at least 1 shot has been fired, if both battle anchors vanish for 2 consecutive
-            // frames (~350-500ms) with no defeat/network/library screen, enter turbo result skipping immediately.
+            // frames (~350-500ms) with no defeat/library screen, enter turbo result skipping immediately.
             val noBlockingScreen = matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true &&
+                matches[TemplateId.CONTINUE_CAN_POPUP]?.matched != true &&
+                matches[TemplateId.STAGE_TIP_POPUP]?.matched != true &&
                 matches[TemplateId.CONTINUE_POPUP]?.matched != true &&
                 matches[TemplateId.GIVE_UP_BTN]?.matched != true &&
-                matches[TemplateId.NETWORK_ERROR_RETRY_BTN]?.matched != true &&
                 matches[TemplateId.LIBRARY_HEADER]?.matched != true
             if (!inBattle && currentTurnCount >= 1 && noBlockingScreen) {
                 consecutiveMissingBattleAnchorFrames++
@@ -1471,7 +1477,7 @@ class AutomationEngine(
             return
         }
 
-        // Priority 1a: Miracle Can & Defeat / Give-Up guardrails (NEVER rapid-tap dead-zone or spend items/Orbs)
+        // Priority 1a: Miracle Can / Continue Can / Stage Tip / Defeat guardrails (NEVER rapid-tap dead-zone or spend items/Orbs)
         if (matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true) {
             blacklistCurrentQuest("敗北（拒絕奇蹟罐）")
             currentRunAborted = true
@@ -1479,6 +1485,22 @@ class AutomationEngine(
             lastActionAtMs = now
             postQuestButtonCooldownUntilMs = now + 600L
             logRepository.append(currentState, "結算期間偵測到奇蹟罐視窗 → 嚴格點擊「否」")
+            return
+        }
+        if (matches[TemplateId.CONTINUE_CAN_POPUP]?.matched == true) {
+            blacklistCurrentQuest("敗北（拒絕接關罐）")
+            currentRunAborted = true
+            dispatcher.tap(CONTINUE_CAN_NO_TAP_POINT, nextPostQuestTapDurationMs())
+            lastActionAtMs = now
+            postQuestButtonCooldownUntilMs = now + 600L
+            logRepository.append(currentState, "結算期間偵測到接關罐視窗 → 嚴格點擊「否」")
+            return
+        }
+        if (matches[TemplateId.STAGE_TIP_POPUP]?.matched == true) {
+            dispatcher.tap(STAGE_TIP_OK_TAP_POINT, nextPostQuestTapDurationMs())
+            lastActionAtMs = now
+            postQuestButtonCooldownUntilMs = now + 400L
+            logRepository.append(currentState, "偵測到「攻略關卡的關鍵」教學彈窗 → 點擊 OK")
             return
         }
         if (awaitingGiveUpConfirm && matches[TemplateId.CONFIRM_YES_BTN]?.matched == true) {
@@ -1519,6 +1541,8 @@ class AutomationEngine(
         if ((matches[TemplateId.IN_BATTLE_ANCHOR]?.matched == true ||
                 matches[TemplateId.BATTLE_LABEL_ANCHOR]?.matched == true) &&
             matches[TemplateId.MIRACLE_CAN_POPUP]?.matched != true &&
+            matches[TemplateId.CONTINUE_CAN_POPUP]?.matched != true &&
+            matches[TemplateId.STAGE_TIP_POPUP]?.matched != true &&
             matches[TemplateId.CONTINUE_POPUP]?.matched != true &&
             matches[TemplateId.GIVE_UP_BTN]?.matched != true &&
             matches[TemplateId.RESULT_OK_BTN]?.matched != true &&
@@ -1539,16 +1563,6 @@ class AutomationEngine(
             } else {
                 stopWithAlert("怪物箱已滿", "怪物箱已滿，已自動停止")
             }
-            return
-        }
-
-        // Priority 3: Network Error Retry
-        matches[TemplateId.NETWORK_ERROR_RETRY_BTN]?.takeIf { it.matched }?.let { retry ->
-            val tapMs = nextPostQuestTapDurationMs()
-            dispatcher.tap(NormalizedPoint(retry.centerNormX, retry.centerNormY), tapMs)
-            lastActionAtMs = now
-            postQuestButtonCooldownUntilMs = now + nextPostQuestButtonCooldownMs()
-            logRepository.append(currentState, "結算中連線錯誤，點擊重試")
             return
         }
 
@@ -1825,6 +1839,7 @@ class AutomationEngine(
         drawerTimeoutQuestHash = null
         consecutiveDrawerTimeouts = 0
         lastConfirmDeckTapAtMs = 0L
+        lastStageTipTapAtMs = 0L
         clearExtraChanceState()
         helperSelectAttempt = 0
         currentTurnCount = 0
@@ -1832,7 +1847,6 @@ class AutomationEngine(
         consecutiveLowDiffShots = 0
         consecutiveMissingBattleAnchorFrames = 0
         playfieldSettlement.reset()
-        networkRetryCount = 0
         consecutiveStagnantScrolls = 0
         watchdogDismissAttempted = false
         lastActionAtMs = 0L
@@ -1938,7 +1952,6 @@ class AutomationEngine(
         const val STAMINA_MIN_HIGH_CONFIDENCE = 0.88f
         const val STAGNANT_FRAME_DIFF = 0.008f
         const val MAX_UNCHANGED_SCROLLS = 6
-        const val MAX_NETWORK_RETRIES = 5
         const val DHASH_MAX_HAMMING = 8
         const val NON_COMBAT_RECOVER_MS = 30_000L
         const val NON_COMBAT_PAUSE_MS = 50_000L
@@ -1953,7 +1966,6 @@ class AutomationEngine(
             TemplateId.USE_GOLDEN_BELL_BTN,
             TemplateId.GOLDEN_BELL_ZERO_PT_OPTION,
             TemplateId.CONFIRM_YES_BTN,
-            TemplateId.NETWORK_ERROR_RETRY_BTN,
             TemplateId.DATE_CHANGE_POPUP
         )
 
@@ -1964,6 +1976,8 @@ class AutomationEngine(
                 TemplateId.BATTLE_MENU_BTN,
                 TemplateId.RETIRE_QUEST_BTN,
                 TemplateId.MIRACLE_CAN_POPUP,
+                TemplateId.CONTINUE_CAN_POPUP,
+                TemplateId.STAGE_TIP_POPUP,
                 TemplateId.CONTINUE_POPUP,
                 TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_BANNER,
@@ -1977,6 +1991,8 @@ class AutomationEngine(
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.MIRACLE_CAN_POPUP,
+                TemplateId.CONTINUE_CAN_POPUP,
+                TemplateId.STAGE_TIP_POPUP,
                 TemplateId.CONTINUE_POPUP,
                 TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
@@ -1999,6 +2015,8 @@ class AutomationEngine(
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.MIRACLE_CAN_POPUP,
+                TemplateId.CONTINUE_CAN_POPUP,
+                TemplateId.STAGE_TIP_POPUP,
                 TemplateId.CONTINUE_POPUP,
                 TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_BANNER,
@@ -2012,7 +2030,6 @@ class AutomationEngine(
             FarmState.SELECT_DIFFICULTY to (GLOBAL_SAFETY_TEMPLATES + setOf(
                 TemplateId.LIBRARY_HEADER,
                 TemplateId.DIFFICULTY_DETAIL_BTN,
-                TemplateId.STAR5_RESTRICTION_BADGE,
                 TemplateId.CLEARED_STAMP,
                 TemplateId.SOLO_PLAY_BTN,
                 TemplateId.LOW_STAMINA_POPUP,
@@ -2052,6 +2069,8 @@ class AutomationEngine(
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
                 TemplateId.BATTLE_MENU_BTN,
+                TemplateId.STAGE_TIP_POPUP,
+                TemplateId.MODAL_OK_BTN,
                 TemplateId.FRIEND_REQUEST_CANCEL_BTN
             ))
         )
@@ -2089,6 +2108,8 @@ class AutomationEngine(
         val CYCLE_ANGLES_DEG = listOf(35.0, 145.0, 50.0, 130.0, 28.0, 152.0)
         val SAFE_TOP_NEUTRAL_SKIP = NormalizedPoint(0.50f, 0.14f)
         val MIRACLE_CAN_NO_TAP_POINT = NormalizedPoint(0.688f, 0.641f)
+        val CONTINUE_CAN_NO_TAP_POINT = NormalizedPoint(0.688f, 0.643f)
+        val STAGE_TIP_OK_TAP_POINT = NormalizedPoint(0.499f, 0.677f)
 
         /**
          * Pure state classifier respecting priority: SELECT_DIFFICULTY is always evaluated
@@ -2096,6 +2117,8 @@ class AutomationEngine(
          */
         fun inferScreenState(matches: Map<TemplateId, MatchResult>): FarmState? = when {
             matches[TemplateId.MIRACLE_CAN_POPUP]?.matched == true ||
+                matches[TemplateId.CONTINUE_CAN_POPUP]?.matched == true ||
+                matches[TemplateId.STAGE_TIP_POPUP]?.matched == true ||
                 matches[TemplateId.CONTINUE_POPUP]?.matched == true ||
                 matches[TemplateId.GIVE_UP_BTN]?.matched == true -> FarmState.IN_COMBAT
             matches[TemplateId.CLEAR_BANNER]?.matched == true ||

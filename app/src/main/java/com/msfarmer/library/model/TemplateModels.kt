@@ -96,11 +96,11 @@ enum class TemplateId(
         TemplateCategory.EFFICIENCY_BOOSTERS,
         NormalizedRect(0.05f, 0.20f, 0.95f, 0.80f)
     ),
-    STAR5_RESTRICTION_BADGE(
-        "★5以下限制標示",
-        "框選關卡或提示視窗中的「★5以下限制」字樣（自動加入黑名單略過）",
+    STAGE_TIP_POPUP(
+        "關卡攻略提示彈窗「攻略關卡的關鍵」",
+        "框選戰鬥中彈出的「攻略關卡的關鍵」標題列（自動點擊下方 OK）",
         TemplateCategory.EFFICIENCY_BOOSTERS,
-        NormalizedRect(0.10f, 0.20f, 0.90f, 0.70f)
+        NormalizedRect(0.18f, 0.24f, 0.82f, 0.36f)
     ),
     BATTLE_MENU_BTN(
         "戰鬥右上角 MENU 按鈕",
@@ -140,6 +140,12 @@ enum class TemplateId(
         TemplateCategory.SAFETY_GUARDRAILS,
         NormalizedRect(0.18f, 0.30f, 0.82f, 0.54f)
     ),
+    CONTINUE_CAN_POPUP(
+        "接關罐復活彈窗（自動點否）",
+        "框選敗北時的「繼續挑戰?」接關罐彈窗標題（嚴格點擊右側「否」，絕不接關）",
+        TemplateCategory.SAFETY_GUARDRAILS,
+        NormalizedRect(0.18f, 0.25f, 0.82f, 0.50f)
+    ),
     INSUFFICIENT_POINTS_POPUP(
         "書庫點數不足彈窗",
         "框選「書庫點數不足」標題文字（偵測到後自動使用任選鈴或安全停止）",
@@ -151,12 +157,6 @@ enum class TemplateId(
         "框選過關後申請好友視窗的「取消」或「不申請」按鈕",
         TemplateCategory.SAFETY_GUARDRAILS,
         NormalizedRect(0.05f, 0.50f, 0.95f, 0.88f)
-    ),
-    NETWORK_ERROR_RETRY_BTN(
-        "連線錯誤「重試」按鈕",
-        "框選網路異常視窗的「重試」按鈕（最多自動重試 5 次）",
-        TemplateCategory.SAFETY_GUARDRAILS,
-        NormalizedRect(0.20f, 0.50f, 0.85f, 0.85f)
     ),
 
     // 4. Auxiliary

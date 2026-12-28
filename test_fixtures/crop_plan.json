@@ -179,6 +179,20 @@
       "y": 344,
       "w": 222,
       "h": 46
+    },
+    "CONTINUE_CAN_POPUP": {
+      "source_image": "28_popup_continue_can.png",
+      "x": 184,
+      "y": 300,
+      "w": 172,
+      "h": 50
+    },
+    "STAGE_TIP_POPUP": {
+      "source_image": "29_popup_stage_tip.png",
+      "x": 154,
+      "y": 276,
+      "w": 236,
+      "h": 42
     }
   }
 }

@@ -6,7 +6,7 @@
     "bottom": 0.16875,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "SOLO_PLAY_BTN": {
     "left": 0.107407,
@@ -15,7 +15,7 @@
     "bottom": 0.627083,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "HELPER_SCREEN_HEADER": {
     "left": 0.162963,
@@ -24,7 +24,7 @@
     "bottom": 0.16875,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "START_QUEST_BTN": {
     "left": 0.385185,
@@ -33,7 +33,7 @@
     "bottom": 0.838542,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "TURN_INDICATOR": {
     "left": 0.022222,
@@ -42,7 +42,7 @@
     "bottom": 0.773958,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "RESULT_OK_BTN": {
     "left": 0.348148,
@@ -51,7 +51,7 @@
     "bottom": 0.986458,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "MODAL_OK_BTN": {
     "left": 0.37963,
@@ -60,7 +60,7 @@
     "bottom": 0.653125,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "BATTLE_MENU_BTN": {
     "left": 0.9,
@@ -69,7 +69,7 @@
     "bottom": 0.939583,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "DIFFICULTY_DETAIL_BTN": {
     "left": 0.787037,
@@ -78,7 +78,7 @@
     "bottom": 0.505208,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "HOME_ADVENTURE_BTN": {
     "left": 0.411111,
@@ -87,7 +87,7 @@
     "bottom": 0.822917,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "ADVENTURE_LIBRARY_BTN": {
     "left": 0.377778,
@@ -96,7 +96,7 @@
     "bottom": 0.4875,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "CLEAR_SUMMARY_OK_LEFT": {
     "left": 0.348148,
@@ -105,7 +105,7 @@
     "bottom": 0.983333,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "BATTLE_LABEL_ANCHOR": {
     "left": 0.12037,
@@ -114,7 +114,7 @@
     "bottom": 0.946875,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "EXTRA_CHANCE_GIVE_UP_BTN": {
     "left": 0.568519,
@@ -123,7 +123,7 @@
     "bottom": 0.644792,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "BOX_FULL_POPUP": {
     "left": 0.348148,
@@ -132,7 +132,7 @@
     "bottom": 0.422917,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "LOW_STAMINA_POPUP": {
     "left": 0.375926,
@@ -141,7 +141,7 @@
     "bottom": 0.405208,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "USE_STAMINA_MIN_BTN": {
     "left": 0.342593,
@@ -150,7 +150,7 @@
     "bottom": 0.754167,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "CONFIRM_YES_BTN": {
     "left": 0.272222,
@@ -159,7 +159,7 @@
     "bottom": 0.622917,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "CLEAR_BANNER": {
     "left": 0.525926,
@@ -168,7 +168,7 @@
     "bottom": 0.425,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "RETIRE_QUEST_BTN": {
     "left": 0.059259,
@@ -177,7 +177,7 @@
     "bottom": 0.797917,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "CLEARED_STAMP": {
     "left": 0.051852,
@@ -186,7 +186,7 @@
     "bottom": 0.442708,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "GOLDEN_BELL_ZERO_PT_OPTION": {
     "left": 0.085185,
@@ -195,7 +195,7 @@
     "bottom": 0.505208,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "MIRACLE_CAN_POPUP": {
     "left": 0.362963,
@@ -204,7 +204,7 @@
     "bottom": 0.470833,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
   },
   "CONTINUE_POPUP": {
     "left": 0.288889,
@@ -213,6 +213,24 @@
     "bottom": 0.40625,
     "sourceWidth": 540,
     "sourceHeight": 960,
-    "updatedAtMs": 1798472706886
+    "updatedAtMs": 1798476000642
+  },
+  "CONTINUE_CAN_POPUP": {
+    "left": 0.340741,
+    "top": 0.3125,
+    "right": 0.659259,
+    "bottom": 0.364583,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1798476000642
+  },
+  "STAGE_TIP_POPUP": {
+    "left": 0.285185,
+    "top": 0.2875,
+    "right": 0.722222,
+    "bottom": 0.33125,
+    "sourceWidth": 540,
+    "sourceHeight": 960,
+    "updatedAtMs": 1798476000642
   }
 }

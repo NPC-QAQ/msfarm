@@ -61,7 +61,7 @@ VALID_TEMPLATE_IDS = set(REQUIRED_CORE_TEMPLATES) | {
     "GIVE_UP_BTN",
     # Efficiency Boosters
     "CLEARED_STAMP",
-    "STAR5_RESTRICTION_BADGE",
+    "STAGE_TIP_POPUP",
     "BATTLE_MENU_BTN",
     "RETIRE_QUEST_BTN",
     # Safety Guardrails
@@ -69,9 +69,9 @@ VALID_TEMPLATE_IDS = set(REQUIRED_CORE_TEMPLATES) | {
     "USE_STAMINA_MIN_BTN",
     "BOX_FULL_POPUP",
     "MIRACLE_CAN_POPUP",
+    "CONTINUE_CAN_POPUP",
     "INSUFFICIENT_POINTS_POPUP",
     "FRIEND_REQUEST_CANCEL_BTN",
-    "NETWORK_ERROR_RETRY_BTN",
     # Auxiliary
     "CONFIRM_YES_BTN",
     "DATE_CHANGE_POPUP",
@@ -110,7 +110,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "staminaMode": "USE_STAMINA_MIN",
     "autoUseGoldenBell": True,
     "pauseOnBoxFull": True,
-    "autoRetryNetwork": True,
     "dateResetGuard": True,
     "maxRuns": 0,
     "orbsPerClear": 1,

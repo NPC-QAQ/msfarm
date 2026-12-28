@@ -500,15 +500,15 @@ class AutomationEngineTest {
         assertTrue(TemplateId.RETIRE_QUEST_BTN in combatTemplates)
         assertTrue(TemplateId.BOX_FULL_POPUP in combatTemplates)
         assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in combatTemplates)
-        assertTrue(TemplateId.NETWORK_ERROR_RETRY_BTN in combatTemplates)
         assertTrue(TemplateId.DATE_CHANGE_POPUP in combatTemplates)
+        assertTrue(TemplateId.CONTINUE_CAN_POPUP in combatTemplates)
+        assertTrue(TemplateId.STAGE_TIP_POPUP in combatTemplates)
 
         val combatTemplatesWithOk = AutomationEngine.relevantTemplatesForState(FarmState.IN_COMBAT, all, includeOkButtons = true)
         assertTrue("RESULT_OK_BTN should be included when includeOkButtons=true", TemplateId.RESULT_OK_BTN in combatTemplatesWithOk)
         assertTrue("MODAL_OK_BTN should be included when includeOkButtons=true", TemplateId.MODAL_OK_BTN in combatTemplatesWithOk)
 
         val difficultyTemplates = AutomationEngine.relevantTemplatesForState(FarmState.SELECT_DIFFICULTY, all)
-        assertTrue(TemplateId.STAR5_RESTRICTION_BADGE in difficultyTemplates)
         assertTrue(TemplateId.CLEARED_STAMP in difficultyTemplates)
 
         val resultsTemplates = AutomationEngine.relevantTemplatesForState(FarmState.POST_QUEST_RESULTS, all)
@@ -518,7 +518,6 @@ class AutomationEngineTest {
         assertTrue(TemplateId.MODAL_OK_BTN in resultsTemplates)
         assertTrue(TemplateId.BOX_FULL_POPUP in resultsTemplates)
         assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in resultsTemplates)
-        assertTrue(TemplateId.NETWORK_ERROR_RETRY_BTN in resultsTemplates)
         assertTrue(TemplateId.DATE_CHANGE_POPUP in resultsTemplates)
     }
 
@@ -886,19 +885,8 @@ class AutomationEngineTest {
     }
 
     @Test
-    fun star5RestrictionClearedStampAndAutoRetireWorkWhenTemplatesExist() = runTest {
-        // 1. STAR5_RESTRICTION_BADGE -> blacklist & return to LIBRARY_LIST
-        val (s5Engine, s5Dispatcher, s5Matches) = buildHarness()
-        val questHashField = AutomationEngine::class.java.getDeclaredField("currentQuestHash").apply { isAccessible = true }
-        questHashField.set(s5Engine, 0x12345678L)
-        setState(s5Engine, FarmState.SELECT_DIFFICULTY)
-        s5Matches() += matched(TemplateId.STAR5_RESTRICTION_BADGE, 0.50f, 0.40f, 0.94f)
-        s5Engine.runSingleTick()
-        assertEquals(1, s5Engine.snapshot.value.blacklistedCount)
-        assertEquals(FarmState.LIBRARY_LIST, s5Engine.snapshot.value.state)
-        assertEquals(1, s5Dispatcher.taps.size)
-
-        // 2. CLEARED_STAMP -> overrides HIGHEST_FIRST to lowest difficulty slot
+    fun clearedStampAndAutoRetireWorkWhenTemplatesExist() = runTest {
+        // 1. CLEARED_STAMP -> overrides HIGHEST_FIRST to lowest difficulty slot
         val (csEngine, csDispatcher, csMatches) = buildHarness(
             settings = AppSettings(difficultyRoutingMode = DifficultyRoutingMode.HIGHEST_FIRST)
         )
@@ -907,7 +895,7 @@ class AutomationEngineTest {
         csEngine.runSingleTick()
         assertEquals(TapPointId.DIFFICULTY_BOTTOM_SLOT.defaultPoint, csDispatcher.taps.last())
 
-        // 3. Turn timeout with RETIRE_QUEST_BTN & CONFIRM_YES_BTN templates -> clean retire flow
+        // 2. Turn timeout with RETIRE_QUEST_BTN & CONFIRM_YES_BTN templates -> clean retire flow
         val dummyImg = dummyFrame()
         val dummyRect = com.msfarmer.library.model.NormalizedRect(0.1f, 0.1f, 0.2f, 0.2f)
         val retireTemplates = mapOf(

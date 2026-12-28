@@ -597,14 +597,19 @@ class CombatVision {
                 )
             }
             else -> {
-                val bestOther = slotToBadge.entries
+                val otherCandidates = slotToBadge.entries
                     .filter { (s, p) ->
                         s != activeSlot &&
                             hypot((p.first.ballNormX - activePoint.x).toDouble(), (p.first.ballNormY - activePoint.y).toDouble()) >= 0.06
                     }
-                    .maxByOrNull { (_, p) -> p.second }
-                    ?.value?.first ?: return null
-                NormalizedPoint(bestOther.ballNormX, bestOther.ballNormY)
+                    .map { (_, p) -> NormalizedPoint(p.first.ballNormX, p.first.ballNormY) to p.second }
+                if (otherCandidates.isEmpty()) return null
+                pickBest4PTarget(
+                    activePoint = activePoint,
+                    candidates = otherCandidates,
+                    screenWidth = frame.width,
+                    screenHeight = frame.height
+                )
             }
         }
 

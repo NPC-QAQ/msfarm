@@ -46,8 +46,8 @@ When the user says **"start watching"**:
 ## Template IDs & Profile Schema Reference
 
 - **Required Core Templates (6):** `LIBRARY_HEADER`, `SOLO_PLAY_BTN`, `HELPER_SCREEN_HEADER`, `START_QUEST_BTN`, `TURN_INDICATOR`, `RESULT_OK_BTN`
-- **Efficiency Boosters (4):** `CLEARED_STAMP`, `STAR5_RESTRICTION_BADGE`, `BATTLE_MENU_BTN`, `RETIRE_QUEST_BTN`
-- **Safety Guardrails (7):** `LOW_STAMINA_POPUP`, `USE_STAMINA_MIN_BTN`, `BOX_FULL_POPUP`, `MIRACLE_CAN_POPUP`, `INSUFFICIENT_POINTS_POPUP`, `FRIEND_REQUEST_CANCEL_BTN`, `NETWORK_ERROR_RETRY_BTN`
+- **Efficiency Boosters (4):** `CLEARED_STAMP`, `STAGE_TIP_POPUP`, `BATTLE_MENU_BTN`, `RETIRE_QUEST_BTN`
+- **Safety Guardrails (7):** `LOW_STAMINA_POPUP`, `USE_STAMINA_MIN_BTN`, `BOX_FULL_POPUP`, `MIRACLE_CAN_POPUP`, `CONTINUE_CAN_POPUP`, `INSUFFICIENT_POINTS_POPUP`, `FRIEND_REQUEST_CANCEL_BTN`
 - **Auxiliary (6):** `CONFIRM_YES_BTN`, `DATE_CHANGE_POPUP`, `NO_QUESTS_LEFT`, `CONTINUE_POPUP`, `CLEAR_BANNER`, `DIFFICULTY_DETAIL_BTN`
 - **Profile Archive Format:** `debug_out/auto_calibrated_profile.zip` contains `profile.json` (`schemaVersion: 2`) and `templates/<TEMPLATE_ID>.png`, matching `ProfileArchiveManager.importFromZip`.
 
