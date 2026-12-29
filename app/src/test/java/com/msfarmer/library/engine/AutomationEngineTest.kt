@@ -602,7 +602,7 @@ class AutomationEngineTest {
         matches().clear()
         matches() += matched(TemplateId.GOLDEN_BELL_ZERO_PT_OPTION, 0.50f, 0.44f, 0.93f)
         engine.runSingleTick()
-        assertEquals(NormalizedPoint(0.85f, 0.44f), dispatcher.taps.last())
+        assertEquals(NormalizedPoint(0.81f, 0.44f), dispatcher.taps.last())
 
         // Step 3: Confirmation modal -> tap 是
         matches().clear()

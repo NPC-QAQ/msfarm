@@ -344,7 +344,7 @@ class AutomationEngine(
                     if (zeroPtOpt != null && zeroPtOpt.matched && zeroPtOpt.score >= STAMINA_MIN_HIGH_CONFIDENCE) {
                         performTap(
                             dispatcher,
-                            NormalizedPoint(0.85f, zeroPtOpt.centerNormY),
+                            NormalizedPoint(0.81f, zeroPtOpt.centerNormY),
                             settings,
                             now,
                             "任選鈴選單：點擊「全屬性的書庫點數消耗0」(score=${"%.2f".format(zeroPtOpt.score)})"
