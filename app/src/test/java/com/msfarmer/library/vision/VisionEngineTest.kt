@@ -269,4 +269,66 @@ class VisionEngineTest {
         assertEquals(2, engine.templateStatsCacheMisses)
         assertEquals(2, engine.templateStatsCacheHits)
     }
+
+    @Test
+    fun quadrantColorRejectionBlocksSpatiallySwappedColorFalsePositives() {
+        val engine = VisionEngine(analysisWidth = 360)
+        val fw = 360
+        val fh = 640
+        val tw = 40
+        val th = 40
+        val tx = 140
+        val ty = 260
+
+        // Build two iso-luminant colors (0.299*R + 0.587*G + 0.114*B ~= 100) with strong opposite chroma:
+        //   Reddish: (220, 40, 95) -> luma = 65.8 + 23.5 + 10.8 = 100.1
+        //   Tealish: (20, 150, 52) -> luma = 6.0 + 88.1 + 5.9 = 100.0
+        val colorA = argb(220, 40, 95)
+        val colorB = argb(20, 150, 52)
+        // Small luminance stripe pattern so NCC is meaningful (~1.0 on both true & swapped)
+        fun striped(base: Int, delta: Int): Int {
+            val r = (((base ushr 16) and 0xFF) + delta).coerceIn(0, 255)
+            val g = (((base ushr 8) and 0xFF) + delta).coerceIn(0, 255)
+            val b = ((base and 0xFF) + delta).coerceIn(0, 255)
+            return argb(r, g, b)
+        }
+
+        // Template: left half colorA, right half colorB (with vertical stripes for high NCC)
+        val tplPixels = IntArray(tw * th) { idx ->
+            val x = idx % tw
+            val delta = if (x % 4 < 2) 30 else -30
+            val base = if (x < tw / 2) colorA else colorB
+            striped(base, delta)
+        }
+        val tplImg = RgbImage(tw, th, tplPixels)
+        val roi = CoordinateMapper.toNormalizedRect(PixelRect(tx, ty, tx + tw, ty + th), fw, fh)
+        val tpl = VisionTemplate(TemplateId.SOLO_PLAY_BTN, tplImg, roi, fw, fh)
+
+        // True frame matches cleanly
+        val trueFrame = solidImage(fw, fh, argb(24, 24, 30))
+        for (y in 0 until th) {
+            for (x in 0 until tw) {
+                trueFrame.pixels[(ty + y) * fw + (tx + x)] = tplPixels[y * tw + x]
+            }
+        }
+        val trueRes = engine.matchTemplate(trueFrame, tpl, threshold = 0.85f)
+        assertTrue("True template frame should match cleanly", trueRes.matched)
+
+        // Swapped frame: left half colorB, right half colorA — identical luminance stripes (NCC ~ 1.0),
+        // identical global mean RGB & chroma, yet TL/BL and TR/BR quadrants are strongly swapped!
+        val swappedFrame = solidImage(fw, fh, argb(24, 24, 30))
+        for (y in 0 until th) {
+            for (x in 0 until tw) {
+                val delta = if (x % 4 < 2) 30 else -30
+                val base = if (x < tw / 2) colorB else colorA
+                swappedFrame.pixels[(ty + y) * fw + (tx + x)] = striped(base, delta)
+            }
+        }
+        val swappedRes = engine.matchTemplate(swappedFrame, tpl, threshold = 0.85f)
+        assertTrue("Swapped frame should still have high NCC (${swappedRes.nccScore})", swappedRes.nccScore >= 0.95f)
+        assertFalse(
+            "2x2 quadrant color check must reject spatially swapped colors despite identical global mean RGB",
+            swappedRes.matched
+        )
+    }
 }

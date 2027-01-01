@@ -275,7 +275,12 @@ class AutomationEngine(
         val templates = templatesProvider()
         val includeOkButtons = (goldenBellStage == 3) ||
             (currentState == FarmState.IN_COMBAT)
-        val scopedTemplates = relevantTemplatesForState(currentState, templates, includeOkButtons)
+        val scopedTemplates = relevantTemplatesForState(
+            currentState,
+            templates,
+            includeOkButtons,
+            includeGoldenBell = (goldenBellStage > 0)
+        )
         val frameDiff = frameDiffDetector.computeDiffAndUpdate(frame)
         val preparedFrame: RgbImage?
         val matches: Map<TemplateId, MatchResult>
@@ -301,7 +306,7 @@ class AutomationEngine(
         }
 
         // Fast menu responsiveness: minimal debounce only so we don't double-tap same frame
-        val minDebounce = 140L
+        val minDebounce = 95L
         if (currentState != FarmState.IN_COMBAT &&
             currentState != FarmState.POST_QUEST_RESULTS &&
             now - lastActionAtMs < minDebounce
@@ -314,7 +319,7 @@ class AutomationEngine(
             FarmState.SELECT_DIFFICULTY -> handleSelectDifficulty(frame, preparedFrame, templates, matches, settings, dispatcher, now)
             FarmState.SELECT_MODE -> handleSelectMode(matches, settings, dispatcher, now)
             FarmState.PRE_ENTRY_GUARDRAILS -> handlePreEntryGuardrails(matches, settings, dispatcher, now)
-            FarmState.SELECT_HELPER -> handleSelectHelper(matches, settings, dispatcher, now)
+            FarmState.SELECT_HELPER -> handleSelectHelper(matches, settings, dispatcher, frameDiff, now)
             FarmState.CONFIRM_DECK -> handleConfirmDeck(matches, settings, dispatcher, now)
             FarmState.IN_COMBAT -> handleInCombat(frame, templates, matches, settings, dispatcher, frameDiff, now)
             FarmState.POST_QUEST_RESULTS -> handlePostQuestResults(templates, matches, settings, dispatcher, now)
@@ -816,6 +821,7 @@ class AutomationEngine(
         matches: Map<TemplateId, MatchResult>,
         settings: AppSettings,
         dispatcher: GestureDispatcher,
+        frameDiff: Float,
         now: Long
     ) {
         if (matches[TemplateId.LOW_STAMINA_POPUP]?.matched == true) {
@@ -828,9 +834,8 @@ class AutomationEngine(
         }
 
         if (matches[TemplateId.HELPER_SCREEN_HEADER]?.matched == true) {
-            // Wait briefly (~450ms) after entering SELECT_HELPER so the helper list finishes animating
-            // before tapping the self-helper card.
-            if (now - stateEnteredAtMs < HELPER_SETTLE_MS) {
+            // Tap immediately when the helper screen is already settled; keep HELPER_SETTLE_MS as fallback while animating.
+            if (frameDiff >= LIBRARY_SETTLE_MAX_FRAME_DIFF && now - stateEnteredAtMs < HELPER_SETTLE_MS) {
                 return
             }
             // In Monster Strike TW/HK, the self-helper card ("現在的好友幫手角色") sits at:
@@ -1928,15 +1933,15 @@ class AutomationEngine(
     }
 
     companion object {
-        const val MENU_POLL_MS = 110L
+        const val MENU_POLL_MS = 80L
         const val COMBAT_POLL_MS = 180L
         const val POST_QUEST_POLL_MS = 80L
         const val POST_QUEST_TAP_MIN_MS = 60L
         const val POST_QUEST_TAP_MAX_MS = 75L
         const val POST_QUEST_BTN_COOLDOWN_MIN_MS = 110L
         const val POST_QUEST_BTN_COOLDOWN_MAX_MS = 150L
-        const val HOME_SHORTCUT_HOLD_MS = 1500L
-        const val HOME_HUB_NAV_COOLDOWN_MS = 900L
+        const val HOME_SHORTCUT_HOLD_MS = 1000L
+        const val HOME_HUB_NAV_COOLDOWN_MS = 600L
         const val HIGH_MOTION_COMBO_DELTA = 12.0f
         const val HIGH_MOTION_TRIMMED_DELTA = 7.5f
         const val EXTREME_COMBO_DELTA = 18.0f
@@ -1981,10 +1986,13 @@ class AutomationEngine(
 
         private val GLOBAL_SAFETY_TEMPLATES: Set<TemplateId> = setOf(
             TemplateId.BOX_FULL_POPUP,
+            TemplateId.CONFIRM_YES_BTN
+        )
+
+        private val GOLDEN_BELL_TEMPLATES: Set<TemplateId> = setOf(
             TemplateId.INSUFFICIENT_POINTS_POPUP,
             TemplateId.USE_GOLDEN_BELL_BTN,
-            TemplateId.GOLDEN_BELL_ZERO_PT_OPTION,
-            TemplateId.CONFIRM_YES_BTN
+            TemplateId.GOLDEN_BELL_ZERO_PT_OPTION
         )
 
         private val STATE_TEMPLATES: Map<FarmState, Set<TemplateId>> = mapOf(
@@ -2019,7 +2027,7 @@ class AutomationEngine(
                 TemplateId.ADVENTURE_LIBRARY_BTN,
                 TemplateId.CLEAR_BANNER
             )),
-            FarmState.LIBRARY_LIST to (GLOBAL_SAFETY_TEMPLATES + setOf(
+            FarmState.LIBRARY_LIST to (GLOBAL_SAFETY_TEMPLATES + GOLDEN_BELL_TEMPLATES + setOf(
                 TemplateId.RESULT_OK_BTN,
                 TemplateId.MODAL_OK_BTN,
                 TemplateId.LIBRARY_HEADER,
@@ -2029,11 +2037,6 @@ class AutomationEngine(
                 TemplateId.START_QUEST_BTN,
                 TemplateId.IN_BATTLE_ANCHOR,
                 TemplateId.BATTLE_LABEL_ANCHOR,
-                TemplateId.MIRACLE_CAN_POPUP,
-                TemplateId.CONTINUE_CAN_POPUP,
-                TemplateId.STAGE_TIP_POPUP,
-                TemplateId.CONTINUE_POPUP,
-                TemplateId.GIVE_UP_BTN,
                 TemplateId.CLEAR_BANNER,
                 TemplateId.CLEAR_SUMMARY_OK_LEFT,
                 TemplateId.EXTRA_CHANCE_GIVE_UP_BTN,
@@ -2088,17 +2091,22 @@ class AutomationEngine(
          * Returns only the templates relevant to `state` (always including global safety/interrupt
          * guardrails), skipping heavy unrelated templates such as the 178x182 SOLO_PLAY_BTN during
          * IN_COMBAT and POST_QUEST_RESULTS for 3x-4x faster vision ticks.
+         * Golden Bell templates are included only in LIBRARY_LIST or when `includeGoldenBell` is true.
          */
         fun relevantTemplatesForState(
             state: FarmState,
             all: Map<TemplateId, VisionTemplate>,
-            includeOkButtons: Boolean = false
+            includeOkButtons: Boolean = false,
+            includeGoldenBell: Boolean = false
         ): Map<TemplateId, VisionTemplate> {
             val allowed = STATE_TEMPLATES[state] ?: return all
             if (all.isEmpty()) return all
-            val filtered = LinkedHashMap<TemplateId, VisionTemplate>(allowed.size + 2)
+            val filtered = LinkedHashMap<TemplateId, VisionTemplate>(allowed.size + 5)
             for ((id, tpl) in all) {
-                if (id in allowed || (includeOkButtons && (id == TemplateId.RESULT_OK_BTN || id == TemplateId.MODAL_OK_BTN))) {
+                if (id in allowed ||
+                    (includeOkButtons && (id == TemplateId.RESULT_OK_BTN || id == TemplateId.MODAL_OK_BTN)) ||
+                    (includeGoldenBell && id in GOLDEN_BELL_TEMPLATES)
+                ) {
                     filtered[id] = tpl
                 }
             }

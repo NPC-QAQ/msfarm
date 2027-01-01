@@ -1590,7 +1590,7 @@ class CombatVision {
         const val HORIZONTAL_TILT_DEG = 12.0
         const val DEFAULT_PULL_HEIGHT_FRACTION = 0.22f
         const val SMART_AIM_MIN_CONFIDENCE = 0.68f
-        const val PORTRAIT_MATCH_ANALYSIS_WIDTH = 135
+        const val PORTRAIT_MATCH_ANALYSIS_WIDTH = 180
         const val PORTRAIT_MATCH_MIN_SCORE = 0.55f
         const val SPATIAL_PATCH_SIZE = 12
 

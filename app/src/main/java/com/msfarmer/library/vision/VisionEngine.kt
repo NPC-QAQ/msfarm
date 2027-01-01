@@ -17,7 +17,8 @@ class VisionEngine(
     private val analysisWidth: Int = 360,
     private val defaultSearchMargin: Float = 0.05f,
     private val maxColorDistance: Float = 0.14f,
-    private val maxChromaDiff: Float = 0.14f
+    private val maxChromaDiff: Float = 0.14f,
+    private val maxQuadrantColorDistance: Float = 0.22f
 ) {
 
     private var preparedPixelBuffer: IntArray? = null
@@ -125,6 +126,9 @@ class VisionEngine(
         var bestDx = 0
         var bestDy = 0
         var bestNcc = -1f
+        var secondDx = -1
+        var secondDy = -1
+        var secondNcc = -1f
 
         // Use full 1px search for compact templates or small windows so high-frequency icons
         // (e.g. MENU bars, sharp text) never miss their true 1px peak due to coarse-step aliasing.
@@ -141,34 +145,54 @@ class VisionEngine(
                     tpl = tplStats
                 )
                 if (ncc > bestNcc) {
+                    val distinctFromOldBest = bestNcc > -1f &&
+                        (abs(dx - bestDx) >= 4 || abs(dy - bestDy) >= 4)
+                    if (distinctFromOldBest && bestNcc > secondNcc) {
+                        secondNcc = bestNcc
+                        secondDx = bestDx
+                        secondDy = bestDy
+                    }
                     bestNcc = ncc
                     bestDx = dx
                     bestDy = dy
+                } else if (ncc > secondNcc && (abs(dx - bestDx) >= 4 || abs(dy - bestDy) >= 4)) {
+                    secondNcc = ncc
+                    secondDx = dx
+                    secondDy = dy
                 }
                 dx += step
             }
             dy += step
         }
 
-        // Fine pass around coarse peak
+        // Fine pass around top-2 spatially distinct coarse peaks (separated by >= 4 px)
         if (step > 1) {
-            val refineMinX = (bestDx - 2).coerceAtLeast(0)
-            val refineMaxX = (bestDx + 2).coerceAtMost(maxDx)
-            val refineMinY = (bestDy - 2).coerceAtLeast(0)
-            val refineMaxY = (bestDy + 2).coerceAtMost(maxDy)
-            for (ry in refineMinY..refineMaxY) {
-                for (rx in refineMinX..refineMaxX) {
-                    val ncc = computeNcc(
-                        frameLuma = frameLuma,
-                        patchWidth = searchRect.width,
-                        dx = rx,
-                        dy = ry,
-                        tpl = tplStats
-                    )
-                    if (ncc > bestNcc) {
-                        bestNcc = ncc
-                        bestDx = rx
-                        bestDy = ry
+            val peak1Dx = bestDx
+            val peak1Dy = bestDy
+            val peaks = ArrayList<Pair<Int, Int>>(2)
+            peaks.add(peak1Dx to peak1Dy)
+            if (secondDx >= 0 && secondDy >= 0) {
+                peaks.add(secondDx to secondDy)
+            }
+            for ((px, py) in peaks) {
+                val refineMinX = (px - 2).coerceAtLeast(0)
+                val refineMaxX = (px + 2).coerceAtMost(maxDx)
+                val refineMinY = (py - 2).coerceAtLeast(0)
+                val refineMaxY = (py + 2).coerceAtMost(maxDy)
+                for (ry in refineMinY..refineMaxY) {
+                    for (rx in refineMinX..refineMaxX) {
+                        val ncc = computeNcc(
+                            frameLuma = frameLuma,
+                            patchWidth = searchRect.width,
+                            dx = rx,
+                            dy = ry,
+                            tpl = tplStats
+                        )
+                        if (ncc > bestNcc) {
+                            bestNcc = ncc
+                            bestDx = rx
+                            bestDy = ry
+                        }
                     }
                 }
             }
@@ -201,12 +225,15 @@ class VisionEngine(
         val allowTintedAnchor = template.id == TemplateId.TURN_INDICATOR && clampedNcc >= 0.90f
         val effectiveMaxColorDist = if (allowTintedAnchor) max(maxColorDistance, 0.23f) else maxColorDistance
         val effectiveMaxChromaDiff = if (allowTintedAnchor) max(maxChromaDiff, 0.22f) else maxChromaDiff
+        val effectiveMaxQuadDist = if (allowTintedAnchor) max(maxQuadrantColorDistance, 0.28f) else maxQuadrantColorDistance
         val colorRejected = colorCheck.rgbDistance > effectiveMaxColorDist ||
-            colorCheck.chromaDiff > effectiveMaxChromaDiff
+            colorCheck.chromaDiff > effectiveMaxChromaDiff ||
+            colorCheck.maxQuadrantRgbDistance > effectiveMaxQuadDist
 
         // Smoothly combine NCC with color distance penalty; if color mismatch is strong, reject.
         val combinedScore = if (colorRejected) {
-            (clampedNcc * (1f - (colorCheck.rgbDistance + colorCheck.chromaDiff).coerceAtMost(0.95f)))
+            val worstRgbDist = max(colorCheck.rgbDistance, colorCheck.maxQuadrantRgbDistance)
+            (clampedNcc * (1f - (worstRgbDist + colorCheck.chromaDiff).coerceAtMost(0.95f)))
                 .coerceAtMost(threshold - 0.15f)
                 .coerceAtLeast(0f)
         } else {
@@ -289,7 +316,8 @@ class VisionEngine(
                 tplStats = tplStats
             )
             val colorRejected = colorCheck.rgbDistance > maxColorDistance ||
-                colorCheck.chromaDiff > maxChromaDiff
+                colorCheck.chromaDiff > maxChromaDiff ||
+                colorCheck.maxQuadrantRgbDistance > maxQuadrantColorDistance
             if (colorRejected) continue
 
             val penalty = (colorCheck.rgbDistance * 0.6f + colorCheck.chromaDiff * 0.4f).coerceIn(0f, 0.35f)
@@ -338,36 +366,62 @@ class VisionEngine(
         val meanR: Float,
         val meanG: Float,
         val meanB: Float,
-        val meanChroma: Float
+        val meanChroma: Float,
+        val quadMeanR: FloatArray,
+        val quadMeanG: FloatArray,
+        val quadMeanB: FloatArray
     )
 
     private data class ColorMetrics(
         val rgbDistance: Float,
-        val chromaDiff: Float
+        val chromaDiff: Float,
+        val maxQuadrantRgbDistance: Float
     )
 
     private fun computeTemplateStats(tpl: RgbImage): TemplateStats {
-        val n = tpl.width * tpl.height
+        val tw = tpl.width
+        val th = tpl.height
+        val n = tw * th
+        val midX = (tw / 2).coerceAtLeast(1)
+        val midY = (th / 2).coerceAtLeast(1)
         val luma = FloatArray(n)
         var sumLuma = 0f
         var sumR = 0f
         var sumG = 0f
         var sumB = 0f
         var sumChroma = 0f
+        val qSumR = FloatArray(4)
+        val qSumG = FloatArray(4)
+        val qSumB = FloatArray(4)
+        val qCount = IntArray(4)
 
-        for (i in 0 until n) {
-            val p = tpl.pixels[i]
-            val r = ((p ushr 16) and 0xFF) / 255f
-            val g = ((p ushr 8) and 0xFF) / 255f
-            val b = (p and 0xFF) / 255f
-            val y = 0.299f * r + 0.587f * g + 0.114f * b
-            luma[i] = y
-            sumLuma += y
-            sumR += r
-            sumG += g
-            sumB += b
-            sumChroma += (max(r, max(g, b)) - min(r, min(g, b)))
+        var idx = 0
+        for (y in 0 until th) {
+            val qRow = if (y < midY) 0 else 2
+            for (x in 0 until tw) {
+                val p = tpl.pixels[idx]
+                val r = ((p ushr 16) and 0xFF) / 255f
+                val g = ((p ushr 8) and 0xFF) / 255f
+                val b = (p and 0xFF) / 255f
+                val yVal = 0.299f * r + 0.587f * g + 0.114f * b
+                luma[idx] = yVal
+                sumLuma += yVal
+                sumR += r
+                sumG += g
+                sumB += b
+                sumChroma += (max(r, max(g, b)) - min(r, min(g, b)))
+                val q = qRow + if (x < midX) 0 else 1
+                qSumR[q] += r
+                qSumG[q] += g
+                qSumB[q] += b
+                qCount[q]++
+                idx++
+            }
         }
+
+        val quadMeanR = FloatArray(4) { q -> if (qCount[q] > 0) qSumR[q] / qCount[q] else 0f }
+        val quadMeanG = FloatArray(4) { q -> if (qCount[q] > 0) qSumG[q] / qCount[q] else 0f }
+        val quadMeanB = FloatArray(4) { q -> if (qCount[q] > 0) qSumB[q] / qCount[q] else 0f }
 
         val meanLuma = sumLuma / n
         val zeroMean = FloatArray(n)
@@ -379,15 +433,18 @@ class VisionEngine(
         }
 
         return TemplateStats(
-            width = tpl.width,
-            height = tpl.height,
+            width = tw,
+            height = th,
             zeroMeanLuma = zeroMean,
             normLuma = sqrt(sqSum),
             meanLuma = meanLuma,
             meanR = sumR / n,
             meanG = sumG / n,
             meanB = sumB / n,
-            meanChroma = sumChroma / n
+            meanChroma = sumChroma / n,
+            quadMeanR = quadMeanR,
+            quadMeanG = quadMeanG,
+            quadMeanB = quadMeanB
         )
     }
 
@@ -536,13 +593,20 @@ class VisionEngine(
         val tw = tplStats.width
         val th = tplStats.height
         val n = tw * th
+        val midX = (tw / 2).coerceAtLeast(1)
+        val midY = (th / 2).coerceAtLeast(1)
         var sumR = 0f
         var sumG = 0f
         var sumB = 0f
         var sumChroma = 0f
+        val qSumR = FloatArray(4)
+        val qSumG = FloatArray(4)
+        val qSumB = FloatArray(4)
+        val qCount = IntArray(4)
 
         for (y in 0 until th) {
             val row = (originY + y) * frame.width + originX
+            val qRow = if (y < midY) 0 else 2
             for (x in 0 until tw) {
                 val p = frame.pixels[row + x]
                 val r = ((p ushr 16) and 0xFF) / 255f
@@ -552,6 +616,11 @@ class VisionEngine(
                 sumG += g
                 sumB += b
                 sumChroma += (max(r, max(g, b)) - min(r, min(g, b)))
+                val q = qRow + if (x < midX) 0 else 1
+                qSumR[q] += r
+                qSumG[q] += g
+                qSumB[q] += b
+                qCount[q]++
             }
         }
 
@@ -566,7 +635,23 @@ class VisionEngine(
         // Normalize Euclidean RGB distance by sqrt(3) so it lies in [0, 1]
         val rgbDist = sqrt((dr * dr + dg * dg + db * db) / 3f)
         val chromaDiff = abs(meanChroma - tplStats.meanChroma)
-        return ColorMetrics(rgbDistance = rgbDist, chromaDiff = chromaDiff)
+
+        var maxQuadDist = 0f
+        for (q in 0 until 4) {
+            val cnt = qCount[q]
+            if (cnt <= 0) continue
+            val qdr = (qSumR[q] / cnt) - tplStats.quadMeanR[q]
+            val qdg = (qSumG[q] / cnt) - tplStats.quadMeanG[q]
+            val qdb = (qSumB[q] / cnt) - tplStats.quadMeanB[q]
+            val qDist = sqrt((qdr * qdr + qdg * qdg + qdb * qdb) / 3f)
+            if (qDist > maxQuadDist) maxQuadDist = qDist
+        }
+
+        return ColorMetrics(
+            rgbDistance = rgbDist,
+            chromaDiff = chromaDiff,
+            maxQuadrantRgbDistance = maxQuadDist
+        )
     }
 
     companion object {

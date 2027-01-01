@@ -527,10 +527,12 @@ class AutomationEngineTest {
         assertFalse("SOLO_PLAY_BTN must be omitted in IN_COMBAT", TemplateId.SOLO_PLAY_BTN in combatTemplates)
         assertFalse("RESULT_OK_BTN must be omitted by default in IN_COMBAT", TemplateId.RESULT_OK_BTN in combatTemplates)
         assertFalse("MODAL_OK_BTN must be omitted by default in IN_COMBAT", TemplateId.MODAL_OK_BTN in combatTemplates)
+        assertFalse("INSUFFICIENT_POINTS_POPUP must be omitted in IN_COMBAT when goldenBellStage==0", TemplateId.INSUFFICIENT_POINTS_POPUP in combatTemplates)
+        assertFalse("USE_GOLDEN_BELL_BTN must be omitted in IN_COMBAT when goldenBellStage==0", TemplateId.USE_GOLDEN_BELL_BTN in combatTemplates)
+        assertFalse("GOLDEN_BELL_ZERO_PT_OPTION must be omitted in IN_COMBAT when goldenBellStage==0", TemplateId.GOLDEN_BELL_ZERO_PT_OPTION in combatTemplates)
         assertTrue(TemplateId.IN_BATTLE_ANCHOR in combatTemplates)
         assertTrue(TemplateId.RETIRE_QUEST_BTN in combatTemplates)
         assertTrue(TemplateId.BOX_FULL_POPUP in combatTemplates)
-        assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in combatTemplates)
         assertTrue(TemplateId.CONTINUE_CAN_POPUP in combatTemplates)
         assertTrue(TemplateId.STAGE_TIP_POPUP in combatTemplates)
 
@@ -538,16 +540,110 @@ class AutomationEngineTest {
         assertTrue("RESULT_OK_BTN should be included when includeOkButtons=true", TemplateId.RESULT_OK_BTN in combatTemplatesWithOk)
         assertTrue("MODAL_OK_BTN should be included when includeOkButtons=true", TemplateId.MODAL_OK_BTN in combatTemplatesWithOk)
 
+        val combatTemplatesWithBell = AutomationEngine.relevantTemplatesForState(FarmState.IN_COMBAT, all, includeGoldenBell = true)
+        assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in combatTemplatesWithBell)
+        assertTrue(TemplateId.USE_GOLDEN_BELL_BTN in combatTemplatesWithBell)
+        assertTrue(TemplateId.GOLDEN_BELL_ZERO_PT_OPTION in combatTemplatesWithBell)
+
         val difficultyTemplates = AutomationEngine.relevantTemplatesForState(FarmState.SELECT_DIFFICULTY, all)
         assertTrue(TemplateId.CLEARED_STAMP in difficultyTemplates)
 
         val resultsTemplates = AutomationEngine.relevantTemplatesForState(FarmState.POST_QUEST_RESULTS, all)
         assertFalse("SOLO_PLAY_BTN must be omitted in POST_QUEST_RESULTS", TemplateId.SOLO_PLAY_BTN in resultsTemplates)
+        assertFalse("INSUFFICIENT_POINTS_POPUP must be omitted in POST_QUEST_RESULTS when goldenBellStage==0", TemplateId.INSUFFICIENT_POINTS_POPUP in resultsTemplates)
+        assertFalse("USE_GOLDEN_BELL_BTN must be omitted in POST_QUEST_RESULTS when goldenBellStage==0", TemplateId.USE_GOLDEN_BELL_BTN in resultsTemplates)
+        assertFalse("GOLDEN_BELL_ZERO_PT_OPTION must be omitted in POST_QUEST_RESULTS when goldenBellStage==0", TemplateId.GOLDEN_BELL_ZERO_PT_OPTION in resultsTemplates)
         assertTrue(TemplateId.RESULT_OK_BTN in resultsTemplates)
         assertTrue(TemplateId.CLEAR_SUMMARY_OK_LEFT in resultsTemplates)
         assertTrue(TemplateId.MODAL_OK_BTN in resultsTemplates)
         assertTrue(TemplateId.BOX_FULL_POPUP in resultsTemplates)
-        assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in resultsTemplates)
+
+        val resultsTemplatesWithBell = AutomationEngine.relevantTemplatesForState(FarmState.POST_QUEST_RESULTS, all, includeGoldenBell = true)
+        assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in resultsTemplatesWithBell)
+        assertTrue(TemplateId.USE_GOLDEN_BELL_BTN in resultsTemplatesWithBell)
+        assertTrue(TemplateId.GOLDEN_BELL_ZERO_PT_OPTION in resultsTemplatesWithBell)
+
+        val libraryTemplates = AutomationEngine.relevantTemplatesForState(FarmState.LIBRARY_LIST, all)
+        assertTrue(TemplateId.INSUFFICIENT_POINTS_POPUP in libraryTemplates)
+        assertTrue(TemplateId.USE_GOLDEN_BELL_BTN in libraryTemplates)
+        assertTrue(TemplateId.GOLDEN_BELL_ZERO_PT_OPTION in libraryTemplates)
+        assertFalse("MIRACLE_CAN_POPUP must be removed from LIBRARY_LIST", TemplateId.MIRACLE_CAN_POPUP in libraryTemplates)
+        assertFalse("CONTINUE_CAN_POPUP must be removed from LIBRARY_LIST", TemplateId.CONTINUE_CAN_POPUP in libraryTemplates)
+        assertFalse("CONTINUE_POPUP must be removed from LIBRARY_LIST", TemplateId.CONTINUE_POPUP in libraryTemplates)
+        assertFalse("GIVE_UP_BTN must be removed from LIBRARY_LIST", TemplateId.GIVE_UP_BTN in libraryTemplates)
+        assertFalse("STAGE_TIP_POPUP must be removed from LIBRARY_LIST", TemplateId.STAGE_TIP_POPUP in libraryTemplates)
+    }
+
+    @Test
+    fun inCombatPollAndSettleConstantsRemainUnchangedAndHelperFastTapsWhenSettled() = runTest {
+        // Verify IN_COMBAT and TURBO_90MS constants are untouched
+        assertEquals(180L, AutomationEngine.COMBAT_POLL_MS)
+        assertEquals(700L, AutomationEngine.MIN_LAUNCH_SETTLE_MS)
+        assertEquals(700L, AutomationEngine.POST_LAUNCH_SETTLE_WAIT_MS)
+        assertEquals(3, AutomationEngine.REQUIRED_STATIONARY_BADGE_FRAMES)
+        assertEquals(220L, AutomationEngine.POST_SHOT_VERIFY_STEP_MS)
+        assertEquals(90L, com.msfarmer.library.model.RewardSkipSpeed.TURBO_90MS.intervalMs)
+
+        // Verify non-combat speedups
+        assertEquals(80L, AutomationEngine.MENU_POLL_MS)
+        assertEquals(1000L, AutomationEngine.HOME_SHORTCUT_HOLD_MS)
+        assertEquals(600L, AutomationEngine.HOME_HUB_NAV_COOLDOWN_MS)
+
+        // Helper screen: settled frame (frameDiff == 0) taps immediately even < HELPER_SETTLE_MS (220ms)
+        val staticFrame = solidPlayfieldFrame(40, 40, 40)
+        val dispatcher = FakeDispatcher()
+        val matches = mapOf(matched(TemplateId.HELPER_SCREEN_HEADER, 0.50f, 0.12f, 0.96f))
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { staticFrame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> matches },
+            logRepository = LogRepository(),
+            clockMs = { nowMs },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+        // Prime FrameDiffDetector baseline on staticFrame
+        setState(engine, FarmState.SELECT_MODE)
+        engine.runSingleTick()
+        setState(engine, FarmState.SELECT_HELPER)
+        val enteredField = AutomationEngine::class.java.getDeclaredField("stateEnteredAtMs").apply { isAccessible = true }
+        enteredField.setLong(engine, nowMs)
+        nowMs += 80L // < HELPER_SETTLE_MS (220L), but frameDiff == 0.0f
+        engine.runSingleTick()
+        assertEquals("Settled helper screen should tap immediately", 1, dispatcher.taps.size)
+        assertEquals(FarmState.CONFIRM_DECK, engine.snapshot.value.state)
+
+        // High frameDiff (< HELPER_SETTLE_MS) must still wait for HELPER_SETTLE_MS fallback
+        var swap = false
+        val movingDispatcher = FakeDispatcher()
+        var moveNowMs = 20_000L
+        val movingEngine = AutomationEngine(
+            frameProvider = {
+                swap = !swap
+                if (swap) solidPlayfieldFrame(20, 20, 20) else solidPlayfieldFrame(200, 200, 200)
+            },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { movingDispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> matches },
+            logRepository = LogRepository(),
+            clockMs = { moveNowMs },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+        setState(movingEngine, FarmState.SELECT_HELPER)
+        enteredField.setLong(movingEngine, moveNowMs)
+        moveNowMs += 80L
+        movingEngine.runSingleTick()
+        assertTrue("High frameDiff helper screen should wait for HELPER_SETTLE_MS", movingDispatcher.taps.isEmpty())
+        moveNowMs += 200L // total 280ms >= HELPER_SETTLE_MS
+        movingEngine.runSingleTick()
+        assertEquals(1, movingDispatcher.taps.size)
     }
 
     @Test
