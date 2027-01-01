@@ -120,10 +120,12 @@ class AutomationEngine(
     private var shotCycleIndex: Int = 0
 
     // Active quest / retire / helper flags
-    private var currentQuestHash: Long? = null
-    private var drawerTimeoutQuestHash: Long? = null
+    private var currentQuestFingerprint: QuestFingerprint? = null
+    private var drawerTimeoutQuestFingerprint: QuestFingerprint? = null
     private var consecutiveDrawerTimeouts: Int = 0
-    private val blacklistedQuestHashes = mutableListOf<Long>()
+    private val blacklistedQuests = mutableListOf<QuestFingerprint>()
+    private var lastLibrarySwipeAtMs: Long = 0L
+    private var lastScrolledGridHashes: List<Long> = emptyList()
     private var currentRunEnteredCombat: Boolean = false
     private var currentRunAborted: Boolean = false
     private var awaitingStaminaConfirm: Boolean = false
@@ -177,13 +179,22 @@ class AutomationEngine(
     }
 
     fun clearSessionBlacklist() {
-        blacklistedQuestHashes.clear()
+        blacklistedQuests.clear()
         logRepository.append(currentState, "已清除本次工作階段關卡黑名單")
         publishTelemetry(clockMs())
     }
 
     fun isHashBlacklisted(hash: Long): Boolean =
-        blacklistedQuestHashes.any { PerceptualHash.isSimilar(it, hash, DHASH_MAX_HAMMING) }
+        blacklistedQuests.any { PerceptualHash.isSimilar(it.dHash, hash, DHASH_MAX_HAMMING) }
+
+    internal fun isFingerprintBlacklisted(fp: QuestFingerprint): Boolean =
+        blacklistedQuests.any { isSameQuestFingerprint(it, fp) }
+
+    internal fun addBlacklistEntry(fp: QuestFingerprint) {
+        if (!isFingerprintBlacklisted(fp)) {
+            blacklistedQuests.add(fp)
+        }
+    }
 
     fun pause(reason: String = "使用者手動暫停") {
         if (!_snapshot.value.isRunning) return
@@ -532,18 +543,35 @@ class AutomationEngine(
             return
         }
 
+        // Frame-settle & post-swipe gate: skip scanning/tapping/scrolling while the list is still moving.
+        if (frameDiff > LIBRARY_SETTLE_MAX_FRAME_DIFF ||
+            (lastLibrarySwipeAtMs > 0L && now - lastLibrarySwipeAtMs < LIBRARY_SWIPE_SETTLE_MS)
+        ) {
+            return
+        }
+
+        val scannedHashes = mutableListOf<Long>()
         when (settings.libraryViewMode) {
             LibraryViewMode.GRID_5COL -> {
-                for (col in 0 until GRID_5COL_COUNT) {
-                    val pt = gridQuestTapPoint(col)
-                    val tileRect = gridQuestTileRect(col)
-                    val tileHash = PerceptualHash.computeDHash(frame, tileRect)
-                    if (!isHashBlacklisted(tileHash)) {
-                        consecutiveStagnantScrolls = 0
-                        currentQuestHash = tileHash
-                        performTap(dispatcher, pt, settings, now, "點擊未黑名單關卡（網格第 ${col + 1} 欄）")
-                        transitionTo(FarmState.SELECT_DIFFICULTY, "進入難易度選擇")
-                        return
+                for (row in 0 until GRID_5COL_ROWS) {
+                    for (col in 0 until GRID_5COL_COUNT) {
+                        val tileRect = gridQuestTileRect(col, row)
+                        val stats = PerceptualHash.computeTileStats(frame, tileRect)
+                        if (!isValidQuestTile(stats)) {
+                            continue
+                        }
+                        val tileHash = PerceptualHash.computeDHash(frame, tileRect)
+                        val fp = QuestFingerprint(tileHash, stats.meanR, stats.meanG, stats.meanB)
+                        scannedHashes.add(tileHash)
+                        if (!isFingerprintBlacklisted(fp)) {
+                            consecutiveStagnantScrolls = 0
+                            lastScrolledGridHashes = emptyList()
+                            currentQuestFingerprint = fp
+                            val pt = gridQuestTapPoint(col, row)
+                            performTap(dispatcher, pt, settings, now, "點擊未黑名單關卡（網格第 ${row + 1} 列第 ${col + 1} 欄）")
+                            transitionTo(FarmState.SELECT_DIFFICULTY, "進入難易度選擇")
+                            return
+                        }
                     }
                 }
             }
@@ -552,10 +580,14 @@ class AutomationEngine(
                 for (rowId in rowIds) {
                     val pt = tapPoint(rowId)
                     val rowRect = questRowBannerRect(pt)
+                    val stats = PerceptualHash.computeTileStats(frame, rowRect)
                     val rowHash = PerceptualHash.computeDHash(frame, rowRect)
-                    if (!isHashBlacklisted(rowHash)) {
+                    val fp = QuestFingerprint(rowHash, stats.meanR, stats.meanG, stats.meanB)
+                    scannedHashes.add(rowHash)
+                    if (!isFingerprintBlacklisted(fp)) {
                         consecutiveStagnantScrolls = 0
-                        currentQuestHash = rowHash
+                        lastScrolledGridHashes = emptyList()
+                        currentQuestFingerprint = fp
                         performTap(dispatcher, pt, settings, now, "點擊未黑名單關卡 (${rowId.labelZh})")
                         transitionTo(FarmState.SELECT_DIFFICULTY, "進入難易度選擇")
                         return
@@ -564,12 +596,11 @@ class AutomationEngine(
             }
         }
 
-        // All visible quests are blacklisted -> scroll down and rescan
-        if (frameDiff < STAGNANT_FRAME_DIFF) {
-            consecutiveStagnantScrolls++
-        } else {
-            consecutiveStagnantScrolls = 0
-        }
+        // All visible quests are blacklisted (or none valid) -> scroll down gently and rescan.
+        val sameAsLastScroll = (scannedHashes.isNotEmpty() && scannedHashes == lastScrolledGridHashes) ||
+            (scannedHashes.isEmpty() && lastScrolledGridHashes.isEmpty() && lastLibrarySwipeAtMs > 0L && frameDiff < STAGNANT_FRAME_DIFF)
+        consecutiveStagnantScrolls = if (sameAsLastScroll) consecutiveStagnantScrolls + 1 else 0
+        lastScrolledGridHashes = scannedHashes
         if (consecutiveStagnantScrolls >= MAX_UNCHANGED_SCROLLS) {
             stopWithAlert("無更多可刷關卡", "連續捲動 $MAX_UNCHANGED_SCROLLS 次無變化，剩餘關卡皆在略過名單中")
             return
@@ -577,10 +608,11 @@ class AutomationEngine(
         logRepository.append(currentState, "目前可見關卡皆在黑名單內，向下捲動列表 ($consecutiveStagnantScrolls/$MAX_UNCHANGED_SCROLLS)")
         dispatcher.swipe(
             start = NormalizedPoint(0.50f, 0.72f),
-            end = NormalizedPoint(0.50f, 0.35f),
-            durationMs = 420L
+            end = NormalizedPoint(0.50f, 0.50f),
+            durationMs = 380L
         )
         lastActionAtMs = now
+        lastLibrarySwipeAtMs = now
     }
 
     private suspend fun handleSelectDifficulty(
@@ -593,7 +625,7 @@ class AutomationEngine(
         now: Long
     ) {
         if (matches[TemplateId.SOLO_PLAY_BTN]?.matched == true) {
-            drawerTimeoutQuestHash = null
+            drawerTimeoutQuestFingerprint = null
             consecutiveDrawerTimeouts = 0
             transitionTo(FarmState.SELECT_MODE, "進入遊玩方式選擇")
             return
@@ -603,7 +635,7 @@ class AutomationEngine(
             return
         }
         if (matches[TemplateId.HELPER_SCREEN_HEADER]?.matched == true) {
-            drawerTimeoutQuestHash = null
+            drawerTimeoutQuestFingerprint = null
             consecutiveDrawerTimeouts = 0
             helperSelectAttempt = 0
             transitionTo(FarmState.SELECT_HELPER, "進入選擇幫手")
@@ -627,7 +659,7 @@ class AutomationEngine(
                 threshold = settings.matchThreshold
             )
             if (rows.isNotEmpty()) {
-                drawerTimeoutQuestHash = null
+                drawerTimeoutQuestFingerprint = null
                 consecutiveDrawerTimeouts = 0
                 val chosen = if (pickLowest) rows.last() else rows.first()
                 val tapPt = NormalizedPoint(DIFFICULTY_BAR_SAFE_TAP_X, chosen.centerNormY).clamped()
@@ -640,21 +672,20 @@ class AutomationEngine(
             if (now - stateEnteredAtMs < DIFFICULTY_DRAWER_WAIT_MS) {
                 return
             }
-            // Drawer still didn't open after timeout -> blacklist after 2 consecutive timeouts on same quest
+            // Drawer still didn't open after timeout -> blacklist after MAX_DRAWER_TIMEOUTS_PER_QUEST consecutive timeouts on same quest
             if (matches[TemplateId.LIBRARY_HEADER]?.matched == true) {
-                val prevHash = drawerTimeoutQuestHash
-                val curHash = currentQuestHash
-                val sameQuest = prevHash != null && curHash != null &&
-                    PerceptualHash.isSimilar(prevHash, curHash, DHASH_MAX_HAMMING)
+                val prevFp = drawerTimeoutQuestFingerprint
+                val curFp = currentQuestFingerprint
+                val sameQuest = prevFp != null && curFp != null && isSameQuestFingerprint(prevFp, curFp)
                 if (sameQuest) {
                     consecutiveDrawerTimeouts++
                 } else {
-                    drawerTimeoutQuestHash = curHash
+                    drawerTimeoutQuestFingerprint = curFp
                     consecutiveDrawerTimeouts = 1
                 }
                 if (consecutiveDrawerTimeouts >= MAX_DRAWER_TIMEOUTS_PER_QUEST) {
                     blacklistCurrentQuest("難易度抽屜無法開啟")
-                    drawerTimeoutQuestHash = null
+                    drawerTimeoutQuestFingerprint = null
                     consecutiveDrawerTimeouts = 0
                     transitionTo(FarmState.LIBRARY_LIST, "難易度抽屜連續逾時，已將關卡加入黑名單並切換下一關")
                 } else {
@@ -665,7 +696,7 @@ class AutomationEngine(
         }
 
         // Fallback to calibrated tap slots when DIFFICULTY_DETAIL_BTN template is absent
-        drawerTimeoutQuestHash = null
+        drawerTimeoutQuestFingerprint = null
         consecutiveDrawerTimeouts = 0
         val targetSlot = if (pickLowest) TapPointId.DIFFICULTY_BOTTOM_SLOT else TapPointId.DIFFICULTY_TOP_SLOT
         performTap(dispatcher, tapPoint(targetSlot), settings, now, "選擇難易度 (${targetSlot.labelZh})")
@@ -1749,9 +1780,9 @@ class AutomationEngine(
     }
 
     private fun blacklistCurrentQuest(reason: String) {
-        val hash = currentQuestHash
-        if (hash != null && !isHashBlacklisted(hash)) {
-            blacklistedQuestHashes.add(hash)
+        val fp = currentQuestFingerprint
+        if (fp != null && !isFingerprintBlacklisted(fp)) {
+            blacklistedQuests.add(fp)
         }
         skippedQuests++
         logRepository.append(currentState, "已將目前關卡加入本次黑名單（原因：$reason，已略過 $skippedQuests 關）", "WARN")
@@ -1817,8 +1848,10 @@ class AutomationEngine(
         awaitingGiveUpConfirm = false
         retireStage = 0
         retireStageEnteredAtMs = 0L
-        drawerTimeoutQuestHash = null
+        drawerTimeoutQuestFingerprint = null
         consecutiveDrawerTimeouts = 0
+        lastLibrarySwipeAtMs = 0L
+        lastScrolledGridHashes = emptyList()
         lastConfirmDeckTapAtMs = 0L
         lastStageTipTapAtMs = 0L
         clearExtraChanceState()
@@ -1887,7 +1920,7 @@ class AutomationEngine(
             avgClearSeconds = avgClearSec,
             runsPerHour = runsPerHour,
             orbsPerHour = orbsPerHour,
-            blacklistedCount = blacklistedQuestHashes.size,
+            blacklistedCount = blacklistedQuests.size,
             topMatches = topMatches,
             lastFrameDiff = frameDiff,
             lastFrameTimeMs = now
@@ -1912,7 +1945,7 @@ class AutomationEngine(
         const val MIN_LAUNCH_SETTLE_MS = 700L
         const val POST_LAUNCH_SETTLE_WAIT_MS = 700L
         const val CONFIRM_DECK_TAP_COOLDOWN_MS = 900L
-        const val MAX_DRAWER_TIMEOUTS_PER_QUEST = 2
+        const val MAX_DRAWER_TIMEOUTS_PER_QUEST = 3
         const val RETIRE_FLOW_TIMEOUT_MS = 10_000L
         const val AIM_RESAMPLE_MAX_ATTEMPTS = 2
         const val AIM_RESAMPLE_DELAY_MS = 200L
@@ -1931,9 +1964,14 @@ class AutomationEngine(
         const val COMBAT_IDLE_FORCE_SHOT_MS = 4_500L
 
         const val STAMINA_MIN_HIGH_CONFIDENCE = 0.88f
+        const val LIBRARY_SETTLE_MAX_FRAME_DIFF = 0.012f
+        const val LIBRARY_SWIPE_SETTLE_MS = 400L
+        const val GRID_TILE_MIN_LUMA_STD = 30.0f
+        const val GRID_TILE_MIN_MEAN_CHROMA = 12.0f
+        const val BLACKLIST_MAX_RGB_DISTANCE = 32.0f
         const val STAGNANT_FRAME_DIFF = 0.008f
         const val MAX_UNCHANGED_SCROLLS = 6
-        const val DHASH_MAX_HAMMING = 8
+        const val DHASH_MAX_HAMMING = 5
         const val NON_COMBAT_RECOVER_MS = 30_000L
         const val NON_COMBAT_PAUSE_MS = 50_000L
         const val DIFFICULTY_DRAWER_WAIT_MS = 2_800L
@@ -2069,11 +2107,13 @@ class AutomationEngine(
 
         const val DIFFICULTY_BAR_SAFE_TAP_X = 0.42f
         const val GRID_5COL_COUNT = 5
-        const val GRID_5COL_FIRST_X = 0.13f
-        const val GRID_5COL_STRIDE_X = 0.185f
-        const val GRID_5COL_FIRST_Y = 0.52f
-        const val GRID_5COL_TILE_HALF_W = 0.09f
-        const val GRID_5COL_TILE_HALF_H = 0.05f
+        const val GRID_5COL_ROWS = 2
+        const val GRID_5COL_FIRST_X = 0.130f
+        const val GRID_5COL_STRIDE_X = 0.1815f
+        const val GRID_5COL_FIRST_Y = 0.540f
+        const val GRID_5COL_STRIDE_Y = 0.1005f
+        const val GRID_5COL_TILE_HALF_W = 0.068f
+        const val GRID_5COL_TILE_HALF_H = 0.036f
 
         const val TURN1_FALLBACK_SWEEP_ANGLE_DEG = 7.5
         val CYCLE_ANGLES_DEG = listOf(35.0, 145.0, 50.0, 130.0, 28.0, 152.0)
@@ -2111,16 +2151,17 @@ class AutomationEngine(
             else -> null
         }
 
-        fun gridQuestTapPoint(colIndex: Int): NormalizedPoint {
+        fun gridQuestTapPoint(colIndex: Int, rowIndex: Int = 0): NormalizedPoint {
             val col = colIndex.coerceIn(0, GRID_5COL_COUNT - 1)
+            val row = rowIndex.coerceIn(0, GRID_5COL_ROWS - 1)
             return NormalizedPoint(
                 x = (GRID_5COL_FIRST_X + col * GRID_5COL_STRIDE_X).coerceIn(0.05f, 0.95f),
-                y = GRID_5COL_FIRST_Y
+                y = (GRID_5COL_FIRST_Y + row * GRID_5COL_STRIDE_Y).coerceIn(0.10f, 0.90f)
             )
         }
 
-        fun gridQuestTileRect(colIndex: Int): NormalizedRect {
-            val pt = gridQuestTapPoint(colIndex)
+        fun gridQuestTileRect(colIndex: Int, rowIndex: Int = 0): NormalizedRect {
+            val pt = gridQuestTapPoint(colIndex, rowIndex)
             return NormalizedRect(
                 left = (pt.x - GRID_5COL_TILE_HALF_W).coerceIn(0f, 1f),
                 top = (pt.y - GRID_5COL_TILE_HALF_H).coerceIn(0f, 1f),
@@ -2128,5 +2169,35 @@ class AutomationEngine(
                 bottom = (pt.y + GRID_5COL_TILE_HALF_H).coerceIn(0f, 1f)
             )
         }
+
+        fun isValidQuestTile(stats: PerceptualHash.TileVisualStats): Boolean =
+            stats.lumaStdDev >= GRID_TILE_MIN_LUMA_STD &&
+                stats.meanChroma >= GRID_TILE_MIN_MEAN_CHROMA
+
+        fun isValidQuestTile(frame: RgbImage, region: NormalizedRect): Boolean =
+            isValidQuestTile(PerceptualHash.computeTileStats(frame, region))
+
+        fun isSameQuestFingerprint(a: QuestFingerprint, b: QuestFingerprint): Boolean {
+            if (!PerceptualHash.isSimilar(a.dHash, b.dHash, DHASH_MAX_HAMMING)) {
+                return false
+            }
+            if (a.hasColor && b.hasColor) {
+                val dr = a.meanR - b.meanR
+                val dg = a.meanG - b.meanG
+                val db = a.meanB - b.meanB
+                val rgbDist = kotlin.math.sqrt((dr * dr + dg * dg + db * db) / 3f)
+                return rgbDist <= BLACKLIST_MAX_RGB_DISTANCE
+            }
+            return true
+        }
+    }
+
+    data class QuestFingerprint(
+        val dHash: Long,
+        val meanR: Float = -1f,
+        val meanG: Float = -1f,
+        val meanB: Float = -1f
+    ) {
+        val hasColor: Boolean get() = meanR >= 0f && meanG >= 0f && meanB >= 0f
     }
 }

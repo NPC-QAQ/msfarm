@@ -116,16 +116,34 @@ class AutomationEngineTest {
 
     @Test
     fun turnLimitPausesWithAlertAndBlacklistsQuestWithoutTappingMenu() = runTest {
-        val alerts = mutableListOf<Pair<String, String>>()
-        val (engine, dispatcher, matchesRef) = buildHarness(
-            settings = AppSettings(maxTurnsPerQuest = 6, maxSecondsPerQuest = 300),
-            alerts = alerts
+        // Enter from LIBRARY_LIST so currentQuestFingerprint is recorded (use textured grid frame & settle tick)
+        val gridAlerts = mutableListOf<Pair<String, String>>()
+        val gridDispatcher = FakeDispatcher()
+        val gridMatches = mutableMapOf<TemplateId, MatchResult>()
+        val gridFrame = buildLibraryGridFrame(mapOf((0 to 0) to 1))
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { gridFrame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings(maxTurnsPerQuest = 6, maxSecondsPerQuest = 300) },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { gridDispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> gridMatches.toMap() },
+            logRepository = LogRepository(),
+            onAlert = { t, m -> gridAlerts.add(t to m) },
+            clockMs = {
+                nowMs += 2_000L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
         )
-        // Enter from LIBRARY_LIST so currentQuestHash is recorded
         setState(engine, FarmState.LIBRARY_LIST)
-        matchesRef() += matched(TemplateId.LIBRARY_HEADER, 0.5f, 0.1f)
-        engine.runSingleTick()
-        val tapsBeforeCombat = dispatcher.taps.size
+        gridMatches += matched(TemplateId.LIBRARY_HEADER, 0.5f, 0.1f)
+        engine.runSingleTick() // baseline frame (frameDiff = 1.0 -> skipped)
+        engine.runSingleTick() // settled frame (frameDiff = 0.0 -> taps col 0, row 0)
+        val tapsBeforeCombat = gridDispatcher.taps.size
+        assertEquals(1, tapsBeforeCombat)
 
         // Jump into combat at turn limit (turnCount = 6)
         setState(engine, FarmState.IN_COMBAT)
@@ -135,14 +153,14 @@ class AutomationEngineTest {
         questStartField.setLong(engine, 10_000L)
 
         // Should cleanly pause + alert + blacklist without tapping BATTLE_MENU_BTN
-        matchesRef().clear()
-        matchesRef() += matched(TemplateId.BATTLE_MENU_BTN, 0.90f, 0.08f)
+        gridMatches.clear()
+        gridMatches += matched(TemplateId.BATTLE_MENU_BTN, 0.90f, 0.08f)
         engine.runSingleTick()
-        assertEquals(tapsBeforeCombat, dispatcher.taps.size)
+        assertEquals(tapsBeforeCombat, gridDispatcher.taps.size)
         assertTrue(engine.snapshot.value.isPaused)
         assertEquals(1, engine.snapshot.value.blacklistedCount)
         assertEquals(1, engine.snapshot.value.skippedQuests)
-        assertTrue(alerts.any { it.first.contains("超時") })
+        assertTrue(gridAlerts.any { it.first.contains("超時") })
     }
 
     @Test
@@ -252,12 +270,31 @@ class AutomationEngineTest {
         assertEquals(TapPointId.DIFFICULTY_TOP_SLOT.defaultPoint, dispatcher.taps.last())
         assertEquals(FarmState.SELECT_MODE, engine.snapshot.value.state)
 
-        // 2. GRID_5COL mode taps col 0 (0.13, 0.52) on LIBRARY_LIST
-        val (gridEngine, gridDispatcher, gridMatches) = buildHarness()
+        // 2. GRID_5COL mode taps col 0, row 0 (0.130, 0.540) on LIBRARY_LIST once settled
+        val gridDispatcher = FakeDispatcher()
+        val gridMatches = mutableMapOf<TemplateId, MatchResult>()
+        val gridFrame = buildLibraryGridFrame(mapOf((0 to 0) to 1))
+        var nowMs = 10_000L
+        val gridEngine = AutomationEngine(
+            frameProvider = { gridFrame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { gridDispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> gridMatches.toMap() },
+            logRepository = LogRepository(),
+            clockMs = {
+                nowMs += 2_000L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
         setState(gridEngine, FarmState.LIBRARY_LIST)
-        gridMatches() += matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f, 0.99f)
-        gridEngine.runSingleTick()
-        assertEquals(NormalizedPoint(0.13f, 0.52f), gridDispatcher.taps.last())
+        gridMatches += matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f, 0.99f)
+        gridEngine.runSingleTick() // baseline frame (high diff)
+        gridEngine.runSingleTick() // settled frame -> taps col 0, row 0
+        assertEquals(AutomationEngine.gridQuestTapPoint(0, 0), gridDispatcher.taps.last())
         assertEquals(FarmState.SELECT_DIFFICULTY, gridEngine.snapshot.value.state)
     }
 
@@ -684,16 +721,34 @@ class AutomationEngineTest {
 
     @Test
     fun unlimitedMaxRunsZeroDoesNotStopAfterThirtyClears() = runTest {
-        val (engine, _, matches) = buildHarness(settings = AppSettings(maxRuns = 0), stepMs = 300L)
+        val dispatcher = FakeDispatcher()
+        val activeMatches = mutableMapOf<TemplateId, MatchResult>()
+        val gridFrame = buildLibraryGridFrame(mapOf((0 to 0) to 1))
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { gridFrame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings(maxRuns = 0) },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> activeMatches.toMap() },
+            logRepository = LogRepository(),
+            clockMs = {
+                nowMs += 300L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
         val completedField = AutomationEngine::class.java.getDeclaredField("completedRuns").apply { isAccessible = true }
         val enteredField = AutomationEngine::class.java.getDeclaredField("currentRunEnteredCombat").apply { isAccessible = true }
         completedField.setInt(engine, 35)
         enteredField.setBoolean(engine, true)
         setState(engine, FarmState.POST_QUEST_RESULTS)
 
-        matches().clear()
-        matches() += matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f)
-        engine.runSingleTick()
+        activeMatches.clear()
+        activeMatches += matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f)
+        engine.runSingleTick() // primes FrameDiffDetector baseline and transitions to LIBRARY_LIST
 
         assertEquals(36, engine.snapshot.value.completedRuns)
         assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
@@ -784,7 +839,7 @@ class AutomationEngineTest {
     }
 
     @Test
-    fun drawerTimeoutBlacklistsQuestAfterTwoConsecutiveFailures() = runTest {
+    fun drawerTimeoutBlacklistsQuestAfterThreeConsecutiveFailures() = runTest {
         val dummyImg = RgbImage(20, 20, IntArray(400) { (0xFF shl 24) or 0x224466 })
         val detailTpl = com.msfarmer.library.vision.VisionTemplate(
             id = TemplateId.DIFFICULTY_DETAIL_BTN,
@@ -793,12 +848,13 @@ class AutomationEngineTest {
             sourceWidth = 540,
             sourceHeight = 960
         )
+        val gridFrame = buildLibraryGridFrame(mapOf((0 to 0) to 1))
         val dispatcher = FakeDispatcher()
         val logRepo = LogRepository()
         val activeMatches = mutableMapOf<TemplateId, MatchResult>()
         var nowMs = 10_000L
         val engine = AutomationEngine(
-            frameProvider = { solidPlayfieldFrame(30, 30, 30) },
+            frameProvider = { gridFrame },
             templatesProvider = { mapOf(TemplateId.DIFFICULTY_DETAIL_BTN to detailTpl) },
             settingsProvider = { AppSettings() },
             tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
@@ -813,16 +869,25 @@ class AutomationEngineTest {
             random = Random(42)
         )
 
-        // Timeout #1 on quest hash -> returns to LIBRARY_LIST without blacklisting yet
         setState(engine, FarmState.LIBRARY_LIST)
         activeMatches[TemplateId.LIBRARY_HEADER] = matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f).second
+        engine.runSingleTick() // baseline frame (diff = 1.0 -> settle gate)
+
+        // Timeout #1 on quest fingerprint -> returns to LIBRARY_LIST without blacklisting yet
         engine.runSingleTick()
         assertEquals(FarmState.SELECT_DIFFICULTY, engine.snapshot.value.state)
         engine.runSingleTick()
         assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
         assertEquals(0, engine.snapshot.value.blacklistedCount)
 
-        // Timeout #2 on same quest hash -> blacklists quest!
+        // Timeout #2 on same quest fingerprint -> still retries without blacklisting yet
+        engine.runSingleTick()
+        assertEquals(FarmState.SELECT_DIFFICULTY, engine.snapshot.value.state)
+        engine.runSingleTick()
+        assertEquals(FarmState.LIBRARY_LIST, engine.snapshot.value.state)
+        assertEquals(0, engine.snapshot.value.blacklistedCount)
+
+        // Timeout #3 on same quest fingerprint -> blacklists quest!
         engine.runSingleTick()
         assertEquals(FarmState.SELECT_DIFFICULTY, engine.snapshot.value.state)
         engine.runSingleTick()
@@ -933,6 +998,235 @@ class AutomationEngineTest {
         retireEngine.runSingleTick()
         assertEquals(NormalizedPoint(0.31f, 0.61f), retireDispatcher.taps.last())
         assertEquals(FarmState.POST_QUEST_RESULTS, retireEngine.snapshot.value.state)
+    }
+
+    @Test
+    fun libraryListSkipsScanDuringHighFrameDiffAndPostSwipeCooldown() = runTest {
+        val frameA = buildLibraryGridFrame(mapOf((0 to 0) to 1))
+        val frameB = buildLibraryGridFrame(mapOf((0 to 0) to 1), bgGray = 90)
+        var currentFrame = frameA
+        val dispatcher = FakeDispatcher()
+        val matches = mapOf(matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f, 0.99f))
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { currentFrame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> matches },
+            logRepository = LogRepository(),
+            clockMs = { nowMs },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+        setState(engine, FarmState.LIBRARY_LIST)
+
+        // Tick 1: baseline frame (frameDiff = 1.0 > 0.012f) -> must NOT tap or swipe
+        engine.runSingleTick()
+        assertTrue(dispatcher.taps.isEmpty())
+        assertTrue(dispatcher.swipes.isEmpty())
+
+        // Tick 2: big frame change (mid-scroll) -> must NOT tap or swipe
+        nowMs += 200L
+        currentFrame = frameB
+        engine.runSingleTick()
+        assertTrue(dispatcher.taps.isEmpty())
+        assertTrue(dispatcher.swipes.isEmpty())
+
+        // Tick 3: settled blank frame triggers scroll swipe (sets lastLibrarySwipeAtMs)
+        val blankFrame = buildLibraryGridFrame(emptyMap())
+        currentFrame = blankFrame
+        nowMs += 200L
+        engine.runSingleTick() // diff > 0.012f -> settles baseline first
+        assertTrue(dispatcher.swipes.isEmpty())
+
+        nowMs += 200L
+        engine.runSingleTick() // settled blank -> dispatches scroll swipe!
+        assertEquals(1, dispatcher.swipes.size)
+
+        // Tick 4: 250ms after swipe (< 400ms cooldown), valid icon appears -> MUST wait!
+        currentFrame = frameA
+        nowMs += 250L
+        engine.runSingleTick() // also updates diff baseline
+        assertTrue("Must not tap during 400ms post-swipe cooldown", dispatcher.taps.isEmpty())
+
+        // Tick 5: still settled after 400ms cooldown (>= 400ms) -> now taps col 0, row 0!
+        nowMs += 200L
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.taps.size)
+        assertEquals(AutomationEngine.gridQuestTapPoint(0, 0), dispatcher.taps.last())
+    }
+
+    @Test
+    fun libraryListIgnoresBlankDarkAndMonochromeHeaderTiles() = runTest {
+        // Row 0 Col 0 = dark empty, Row 0 Col 1 = monochrome header (high std-dev, 0 chroma),
+        // Row 0 Col 2..4 = empty, Row 1 Col 0 = empty, Row 1 Col 1 = valid colorful quest icon!
+        val frame = buildLibraryGridFrame(mapOf((1 to 1) to 7))
+        paintMonochromeHeaderTile(frame, col = 1, row = 0)
+
+        assertFalse(
+            "Empty dark tile must be rejected",
+            AutomationEngine.isValidQuestTile(frame, AutomationEngine.gridQuestTileRect(0, 0))
+        )
+        assertFalse(
+            "Monochrome header tile must be rejected despite high luminance std-dev",
+            AutomationEngine.isValidQuestTile(frame, AutomationEngine.gridQuestTileRect(1, 0))
+        )
+        assertTrue(
+            "Colorful quest icon tile must pass validity check",
+            AutomationEngine.isValidQuestTile(frame, AutomationEngine.gridQuestTileRect(1, 1))
+        )
+
+        val dispatcher = FakeDispatcher()
+        val matches = mapOf(matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f, 0.99f))
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { frame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> matches },
+            logRepository = LogRepository(),
+            clockMs = {
+                nowMs += 300L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+        setState(engine, FarmState.LIBRARY_LIST)
+        engine.runSingleTick() // baseline
+        engine.runSingleTick() // settled scan -> skips blank & header, taps Row 1 Col 1!
+        assertEquals(AutomationEngine.gridQuestTapPoint(1, 1), dispatcher.taps.last())
+        assertTrue(dispatcher.swipes.isEmpty())
+    }
+
+    @Test
+    fun libraryListScansRow2BeforeScrollingAndUsesShorterSwipe() = runTest {
+        val populated = linkedMapOf<Pair<Int, Int>, Int>()
+        for (c in 0 until AutomationEngine.GRID_5COL_COUNT) {
+            populated[0 to c] = 10 + c
+        }
+        populated[1 to 2] = 99 // unblacklisted icon in Row 2 Col 3
+
+        val frame = buildLibraryGridFrame(populated)
+        val dispatcher = FakeDispatcher()
+        val matches = mapOf(matched(TemplateId.LIBRARY_HEADER, 0.28f, 0.14f, 0.99f))
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { frame },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> matches },
+            logRepository = LogRepository(),
+            clockMs = {
+                nowMs += 500L
+                nowMs
+            },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+
+        // Blacklist all 5 Row 1 icons
+        for (c in 0 until AutomationEngine.GRID_5COL_COUNT) {
+            val rect = AutomationEngine.gridQuestTileRect(c, 0)
+            val stats = com.msfarmer.library.vision.PerceptualHash.computeTileStats(frame, rect)
+            val hash = com.msfarmer.library.vision.PerceptualHash.computeDHash(frame, rect)
+            engine.addBlacklistEntry(AutomationEngine.QuestFingerprint(hash, stats.meanR, stats.meanG, stats.meanB))
+        }
+
+        setState(engine, FarmState.LIBRARY_LIST)
+        engine.runSingleTick() // baseline
+        engine.runSingleTick() // settled -> must pick Row 2 Col 3 BEFORE scrolling!
+        assertEquals(AutomationEngine.gridQuestTapPoint(2, 1), dispatcher.taps.last())
+        assertTrue("Must NOT scroll while Row 2 still has an unblacklisted quest", dispatcher.swipes.isEmpty())
+
+        // Now blacklist Row 2 Col 3 as well -> next settled scan must swipe 0.72f -> 0.50f!
+        val r2Rect = AutomationEngine.gridQuestTileRect(2, 1)
+        val r2Stats = com.msfarmer.library.vision.PerceptualHash.computeTileStats(frame, r2Rect)
+        val r2Hash = com.msfarmer.library.vision.PerceptualHash.computeDHash(frame, r2Rect)
+        engine.addBlacklistEntry(AutomationEngine.QuestFingerprint(r2Hash, r2Stats.meanR, r2Stats.meanG, r2Stats.meanB))
+        setState(engine, FarmState.LIBRARY_LIST)
+        engine.runSingleTick()
+        assertEquals(1, dispatcher.swipes.size)
+        assertEquals(NormalizedPoint(0.50f, 0.72f), dispatcher.swipes.last().first)
+        assertEquals(NormalizedPoint(0.50f, 0.50f), dispatcher.swipes.last().second)
+    }
+
+    @Test
+    fun blacklistDHashThreshold5AndColorGuardPreventCollisions() = runTest {
+        val baseHash = 0x0F0F_0F0F_0F0F_0F0FL
+        val dist5Hash = baseHash xor 0b11111L      // Hamming distance 5
+        val dist6Hash = baseHash xor 0b111111L     // Hamming distance 6
+        val dist8Hash = baseHash xor 0b11111111L   // Hamming distance 8
+
+        val baseFp = AutomationEngine.QuestFingerprint(baseHash, 200f, 60f, 60f)
+        val sameColorDist5 = AutomationEngine.QuestFingerprint(dist5Hash, 205f, 62f, 58f)
+        val sameColorDist6 = AutomationEngine.QuestFingerprint(dist6Hash, 200f, 60f, 60f)
+        val sameColorDist8 = AutomationEngine.QuestFingerprint(dist8Hash, 200f, 60f, 60f)
+        val diffColorSameHash = AutomationEngine.QuestFingerprint(baseHash, 40f, 120f, 220f)
+
+        assertTrue("Distance 5 with matching color should match", AutomationEngine.isSameQuestFingerprint(baseFp, sameColorDist5))
+        assertFalse("Distance 6 must NOT collide under DHASH_MAX_HAMMING=5", AutomationEngine.isSameQuestFingerprint(baseFp, sameColorDist6))
+        assertFalse("Distance 8 must NOT collide under DHASH_MAX_HAMMING=5", AutomationEngine.isSameQuestFingerprint(baseFp, sameColorDist8))
+        assertFalse("Distinct mean RGB must NOT collide even with identical dHash", AutomationEngine.isSameQuestFingerprint(baseFp, diffColorSameHash))
+        assertEquals(5, AutomationEngine.DHASH_MAX_HAMMING)
+    }
+
+    private fun buildLibraryGridFrame(
+        populatedCells: Map<Pair<Int, Int>, Int>,
+        width: Int = 540,
+        height: Int = 960,
+        bgGray: Int = 24
+    ): RgbImage {
+        val bg = (0xFF shl 24) or (bgGray shl 16) or (bgGray shl 8) or bgGray
+        val pixels = IntArray(width * height) { bg }
+        val img = RgbImage(width, height, pixels)
+        for ((cell, seed) in populatedCells) {
+            paintTileIcon(img, col = cell.second, row = cell.first, seed = seed)
+        }
+        return img
+    }
+
+    private fun paintTileIcon(img: RgbImage, col: Int, row: Int, seed: Int) {
+        val rect = AutomationEngine.gridQuestTileRect(col, row)
+        val px = com.msfarmer.library.vision.CoordinateMapper.toPixelRect(rect, img.width, img.height)
+        val rng = Random(seed * 997 + 13)
+        // Generate an 8x8 high-contrast colorful block pattern unique to seed
+        val blockColors = IntArray(64) { idx ->
+            val bright = rng.nextBoolean()
+            val baseR = if (bright) 180 + rng.nextInt(75) else 20 + rng.nextInt(55)
+            val baseG = if (bright) 40 + rng.nextInt(180) else 20 + rng.nextInt(55)
+            val baseB = if (bright) 20 + rng.nextInt(180) else 15 + rng.nextInt(60)
+            // Guarantee strong chroma on every bright block
+            val r = baseR.coerceIn(0, 255)
+            val g = baseG.coerceIn(0, 255)
+            val b = if (idx % 3 == 0 && bright) (baseB / 3).coerceIn(0, 255) else baseB.coerceIn(0, 255)
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        for (y in px.top until (px.top + px.height).coerceAtMost(img.height)) {
+            val by = ((y - px.top) * 8 / px.height.coerceAtLeast(1)).coerceIn(0, 7)
+            for (x in px.left until (px.left + px.width).coerceAtMost(img.width)) {
+                val bx = ((x - px.left) * 8 / px.width.coerceAtLeast(1)).coerceIn(0, 7)
+                img.pixels[y * img.width + x] = blockColors[by * 8 + bx]
+            }
+        }
+    }
+
+    private fun paintMonochromeHeaderTile(img: RgbImage, col: Int, row: Int) {
+        val rect = AutomationEngine.gridQuestTileRect(col, row)
+        val px = com.msfarmer.library.vision.CoordinateMapper.toPixelRect(rect, img.width, img.height)
+        for (y in px.top until (px.top + px.height).coerceAtMost(img.height)) {
+            for (x in px.left until (px.left + px.width).coerceAtMost(img.width)) {
+                // High-contrast white vertical text-like stripes on dark gray (zero chroma)
+                val v = if (((x - px.left) / 6) % 2 == 0 && y in (px.top + 8) until (px.top + px.height - 8)) 235 else 35
+                img.pixels[y * img.width + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            }
+        }
     }
 
     private fun buildFourUnitFormationFrame(bgGray: Int): RgbImage {

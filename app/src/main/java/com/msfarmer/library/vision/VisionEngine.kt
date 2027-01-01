@@ -91,6 +91,7 @@ class VisionEngine(
             TemplateId.RESULT_OK_BTN -> unionRect(expandedRoi, TemplateId.RESULT_OK_BTN.defaultRoi)
             TemplateId.MODAL_OK_BTN -> unionRect(expandedRoi, TemplateId.MODAL_OK_BTN.defaultRoi)
             TemplateId.DIFFICULTY_DETAIL_BTN -> unionRect(expandedRoi, TemplateId.DIFFICULTY_DETAIL_BTN.defaultRoi)
+            TemplateId.CLEARED_STAMP -> unionRect(expandedRoi, TemplateId.CLEARED_STAMP.defaultRoi)
             TemplateId.EXTRA_CHANCE_GIVE_UP_BTN -> unionRect(expandedRoi, TemplateId.EXTRA_CHANCE_GIVE_UP_BTN.defaultRoi)
             TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN -> unionRect(expandedRoi, TemplateId.EXTRA_CHANCE_FINAL_CONFIRM_BTN.defaultRoi)
             TemplateId.CONFIRM_YES_BTN -> unionRect(expandedRoi, TemplateId.CONFIRM_YES_BTN.defaultRoi)

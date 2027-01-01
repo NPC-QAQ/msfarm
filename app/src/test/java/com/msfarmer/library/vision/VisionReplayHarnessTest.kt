@@ -430,6 +430,39 @@ class VisionReplayHarnessTest {
                 }
             }
 
+            if (fileName == "01_library_grid.png") {
+                for (row in 0 until AutomationEngine.GRID_5COL_ROWS) {
+                    for (col in 0 until AutomationEngine.GRID_5COL_COUNT) {
+                        val rect = AutomationEngine.gridQuestTileRect(col, row)
+                        val stats = com.msfarmer.library.vision.PerceptualHash.computeTileStats(rawFrame, rect)
+                        if (!AutomationEngine.isValidQuestTile(stats)) {
+                            failures.add(
+                                "$fileName grid tile (row=$row, col=$col) failed isValidQuestTile " +
+                                    "(std=${"%.1f".format(stats.lumaStdDev)}, chroma=${"%.1f".format(stats.meanChroma)})"
+                            )
+                        }
+                    }
+                }
+                for ((headerLabel, headerY) in listOf("黎絕" to 0.458f, "轟絕" to 0.724f)) {
+                    for (col in 0 until AutomationEngine.GRID_5COL_COUNT) {
+                        val tap = AutomationEngine.gridQuestTapPoint(col, 0)
+                        val headerRect = NormalizedRect(
+                            left = (tap.x - AutomationEngine.GRID_5COL_TILE_HALF_W).coerceIn(0f, 1f),
+                            top = (headerY - AutomationEngine.GRID_5COL_TILE_HALF_H).coerceIn(0f, 1f),
+                            right = (tap.x + AutomationEngine.GRID_5COL_TILE_HALF_W).coerceIn(0f, 1f),
+                            bottom = (headerY + AutomationEngine.GRID_5COL_TILE_HALF_H).coerceIn(0f, 1f)
+                        )
+                        val stats = com.msfarmer.library.vision.PerceptualHash.computeTileStats(rawFrame, headerRect)
+                        if (AutomationEngine.isValidQuestTile(stats)) {
+                            failures.add(
+                                "$fileName $headerLabel header col=$col should be rejected by isValidQuestTile " +
+                                    "(std=${"%.1f".format(stats.lumaStdDev)}, chroma=${"%.1f".format(stats.meanChroma)})"
+                            )
+                        }
+                    }
+                }
+            }
+
             var difficultyRows: List<MatchResult> = emptyList()
             if (fileName == "03_difficulty_drawer.png") {
                 val detailTpl = templates[TemplateId.DIFFICULTY_DETAIL_BTN]
@@ -755,24 +788,29 @@ class VisionReplayHarnessTest {
             PixelDraw.textBox(canvas, "OK SEARCH ROI", (okRoi.left * w).roundToInt() + 4, (okRoi.top * h).roundToInt() + 4, cyan)
         }
 
-        // Draw GRID_5COL active quest tile box & tap crosshair on library screen
+        // Draw GRID_5COL active quest tile boxes (Row 1 & Row 2) & Col0 tap crosshair on library screen
         if (fileName == "01_library_list.png" || fileName == "01_library_grid.png") {
-            val tile = AutomationEngine.gridQuestTileRect(0)
-            val tap = AutomationEngine.gridQuestTapPoint(0)
-            PixelDraw.rect(
-                canvas,
-                (tile.left * w).roundToInt(),
-                (tile.top * h).roundToInt(),
-                (tile.width * w).roundToInt(),
-                (tile.height * h).roundToInt(),
-                cyan,
-                thickness = 3
-            )
+            for (row in 0 until AutomationEngine.GRID_5COL_ROWS) {
+                for (col in 0 until AutomationEngine.GRID_5COL_COUNT) {
+                    val tile = AutomationEngine.gridQuestTileRect(col, row)
+                    PixelDraw.rect(
+                        canvas,
+                        (tile.left * w).roundToInt(),
+                        (tile.top * h).roundToInt(),
+                        (tile.width * w).roundToInt(),
+                        (tile.height * h).roundToInt(),
+                        if (row == 0 && col == 0) cyan else yellow,
+                        thickness = if (row == 0 && col == 0) 3 else 1
+                    )
+                }
+            }
+            val tile0 = AutomationEngine.gridQuestTileRect(0, 0)
+            val tap = AutomationEngine.gridQuestTapPoint(0, 0)
             val tx = (tap.x * w).roundToInt()
             val ty = (tap.y * h).roundToInt()
             PixelDraw.line(canvas, tx - 14, ty, tx + 14, ty, green, thickness = 3)
             PixelDraw.line(canvas, tx, ty - 14, tx, ty + 14, green, thickness = 3)
-            PixelDraw.textBox(canvas, "GRID COL0 TAP", tx - 10, (tile.top * h).roundToInt() - 22, green)
+            PixelDraw.textBox(canvas, "GRID R0C0 TAP", tx - 10, (tile0.top * h).roundToInt() - 22, green)
         }
 
         // Draw all matched difficulty rows + safe tap crosshair on difficulty drawer
