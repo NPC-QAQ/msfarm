@@ -89,6 +89,7 @@ class VisionEngine(
         // DIFFICULTY_DETAIL_BTN, widen automatically to cover vertical modal/row positions.
         val expandedRoi = template.roi.expanded(searchMargin)
         val searchRoi = overrideSearchRoi ?: when (template.id) {
+            TemplateId.START_QUEST_BTN -> unionRect(expandedRoi, TemplateId.START_QUEST_BTN.defaultRoi)
             TemplateId.RESULT_OK_BTN -> unionRect(expandedRoi, TemplateId.RESULT_OK_BTN.defaultRoi)
             TemplateId.MODAL_OK_BTN -> unionRect(expandedRoi, TemplateId.MODAL_OK_BTN.defaultRoi)
             TemplateId.DIFFICULTY_DETAIL_BTN -> unionRect(expandedRoi, TemplateId.DIFFICULTY_DETAIL_BTN.defaultRoi)

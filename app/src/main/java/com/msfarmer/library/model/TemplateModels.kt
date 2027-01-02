@@ -68,7 +68,7 @@ enum class TemplateId(
         "出擊按鈕",
         "框選確認隊伍畫面的橘/紅色「出擊」按鈕",
         TemplateCategory.REQUIRED_CORE,
-        NormalizedRect(0.20f, 0.65f, 0.85f, 0.92f)
+        NormalizedRect(0.20f, 0.56f, 0.85f, 0.92f)
     ),
     TURN_INDICATOR(
         "戰鬥中錨點（HP 條）",

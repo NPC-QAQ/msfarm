@@ -331,4 +331,35 @@ class VisionEngineTest {
             swappedRes.matched
         )
     }
+
+    @Test
+    fun startQuestBtnMatchesHigherVerticalPositionForStagesWithoutHelperItemTray() {
+        val engine = VisionEngine(analysisWidth = 360)
+        val fw = 360
+        val fh = 640
+        val tx = (0.25f * fw).toInt()
+        val tw = (0.50f * fw).toInt()
+        val th = (0.06f * fh).toInt()
+        val savedTopY = (0.78f * fh).toInt()
+        val shiftedCenterY = 0.62f
+        val shiftedTopY = (shiftedCenterY * fh - th * 0.5f).toInt()
+
+        // Create a crisp button image and store its template ROI at the helper-item-tray position (y=0.78..0.84)
+        val sourceFrame = solidImage(fw, fh, argb(20, 24, 34))
+        drawButton(sourceFrame, tx, savedTopY, tw, th, argb(235, 110, 30), argb(255, 255, 255))
+        val tplImg = sourceFrame.crop(PixelRect(tx, savedTopY, tx + tw, savedTopY + th))
+        val savedRoi = CoordinateMapper.toNormalizedRect(PixelRect(tx, savedTopY, tx + tw, savedTopY + th), fw, fh)
+        val tpl = VisionTemplate(TemplateId.START_QUEST_BTN, tplImg, savedRoi, fw, fh)
+
+        // Render the exact same button higher up at y=0.62 (simulating 中級 without helper-item tray)
+        val noTrayFrame = solidImage(fw, fh, argb(20, 24, 34))
+        drawButton(noTrayFrame, tx, shiftedTopY, tw, th, argb(235, 110, 30), argb(255, 255, 255))
+
+        val res = engine.matchTemplate(noTrayFrame, tpl, threshold = 0.85f)
+        assertTrue("START_QUEST_BTN must match at y=0.62 (score=${res.score}, ncc=${res.nccScore})", res.matched)
+        assertTrue(
+            "Matched centerNormY (${res.centerNormY}) should be near 0.62",
+            kotlin.math.abs(res.centerNormY - shiftedCenterY) < 0.02f
+        )
+    }
 }
