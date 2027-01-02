@@ -1,0 +1,85 @@
+name: Build Debug APK & Publish Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Prepare release assets and notes
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/msfarm-debug.apk
+          cp debug_out/auto_calibrated_profile.zip dist/auto_calibrated_profile.zip
+
+          test -s dist/msfarm-debug.apk
+          test -s dist/auto_calibrated_profile.zip
+          ls -lh dist/
+
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          cat > dist/release_notes.md <<EOF
+          ## Latest Debug Build
+
+          - **Commit:** \`${SHORT_SHA}\` (\`${{ github.sha }}\`)
+          - **Message:** ${COMMIT_MSG}
+
+          ### One-Click Downloads
+          - \`msfarm-debug.apk\` — Latest debug APK built from \`main\`
+          - \`auto_calibrated_profile.zip\` — Calibrated template profile archive
+          EOF
+
+      - name: Upload APK & profile artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: msfarm-debug-apk
+          path: |
+            dist/msfarm-debug.apk
+            dist/auto_calibrated_profile.zip
+          retention-days: 30
+
+      - name: Publish rolling latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Debug Build
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          body_path: dist/release_notes.md
+          files: |
+            dist/msfarm-debug.apk
+            dist/auto_calibrated_profile.zip
