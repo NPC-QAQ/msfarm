@@ -45,6 +45,9 @@ class ScreenCaptureManager(private val context: Context) {
     private var useBufA: Boolean = true
     @Volatile
     private var lastDrainMs: Long = 0L
+    @Volatile
+    private var delayedDrainScheduled: Boolean = false
+    private var pendingDelayedDrain: Runnable? = null
 
     private val _isActive = MutableStateFlow(false)
     val isActive: StateFlow<Boolean> = _isActive.asStateFlow()
@@ -76,15 +79,29 @@ class ScreenCaptureManager(private val context: Context) {
         projection.registerCallback(callback, captureHandler)
 
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val delayedDrainRunnable = Runnable {
+            delayedDrainScheduled = false
+            if (_isActive.value && imageReader === reader) {
+                drainLatestImage(reader)
+            }
+        }
+        pendingDelayedDrain = delayedDrainRunnable
         reader.setOnImageAvailableListener({ r ->
-            // Throttle 60fps VirtualDisplay callbacks to ~8fps to eliminate Bitmap/GC churn & OOM
+            // Throttle 60fps VirtualDisplay callbacks while coalescing a trailing drain so the
+            // final settled frame of every UI transition is always captured instead of dropped.
             val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastDrainMs < MIN_DRAIN_INTERVAL_MS && lastValidBitmap != null) {
-                try {
-                    r.acquireLatestImage()?.close()
-                } catch (_: Throwable) {
+            val elapsed = now - lastDrainMs
+            if (elapsed < MIN_DRAIN_INTERVAL_MS && lastValidBitmap != null) {
+                if (!delayedDrainScheduled) {
+                    delayedDrainScheduled = true
+                    val remainingMs = (MIN_DRAIN_INTERVAL_MS - elapsed).coerceAtLeast(1L)
+                    captureHandler.postDelayed(delayedDrainRunnable, remainingMs)
                 }
                 return@setOnImageAvailableListener
+            }
+            if (delayedDrainScheduled) {
+                captureHandler.removeCallbacks(delayedDrainRunnable)
+                delayedDrainScheduled = false
             }
             drainLatestImage(r)
         }, captureHandler)
@@ -187,6 +204,18 @@ class ScreenCaptureManager(private val context: Context) {
             }
             try {
                 proj.stop()
+            } catch (_: Throwable) {
+            }
+        }
+
+        val activeHandler = handler
+        val pendingDrain = pendingDelayedDrain
+        pendingDelayedDrain = null
+        delayedDrainScheduled = false
+        if (activeHandler != null) {
+            try {
+                if (pendingDrain != null) activeHandler.removeCallbacks(pendingDrain)
+                activeHandler.removeCallbacksAndMessages(null)
             } catch (_: Throwable) {
             }
         }

@@ -1368,4 +1368,144 @@ class AutomationEngineTest {
         }
         return RgbImage(w, h, pixels)
     }
+
+    @Test
+    fun loopJobSurvivesSingleTickExceptionAndRecoversOnNextTick() = runTest {
+        val alerts = mutableListOf<Pair<String, String>>()
+        val logRepo = LogRepository()
+        val dispatcher = FakeDispatcher()
+        var frameCalls = 0
+        var sleepCalls = 0
+        var nowMs = 10_000L
+        lateinit var engine: AutomationEngine
+        engine = AutomationEngine(
+            frameProvider = {
+                frameCalls++
+                if (frameCalls == 1) {
+                    throw IllegalStateException("Transient capture error")
+                }
+                solidPlayfieldFrame(40, 40, 40)
+            },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> emptyMap() },
+            logRepository = logRepo,
+            onAlert = { t, m -> alerts.add(t to m) },
+            clockMs = {
+                nowMs += 100L
+                nowMs
+            },
+            sleeper = { _ ->
+                sleepCalls++
+                if (sleepCalls >= 2) {
+                    engine.stop("test complete")
+                }
+            },
+            random = Random(42)
+        )
+
+        engine.start(this)
+        testScheduler.advanceUntilIdle()
+
+        assertTrue("Loop should have executed recovery tick after exception", frameCalls >= 2)
+        assertTrue("Single exception must NOT trigger pause alert", alerts.isEmpty())
+        assertTrue(
+            "Should log [ANOMALY] state=LIBRARY_LIST reason=tick_exception",
+            logRepo.logs.value.any {
+                it.message.contains("[ANOMALY] state=LIBRARY_LIST reason=tick_exception") &&
+                    it.message.contains("IllegalStateException")
+            }
+        )
+    }
+
+    @Test
+    fun fiveConsecutiveTickExceptionsPauseLoopWithAlert() = runTest {
+        val alerts = mutableListOf<Pair<String, String>>()
+        val logRepo = LogRepository()
+        val dispatcher = FakeDispatcher()
+        var sleepCalls = 0
+        var nowMs = 10_000L
+        lateinit var engine: AutomationEngine
+        engine = AutomationEngine(
+            frameProvider = { throw RuntimeException("Persistent boom") },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> emptyMap() },
+            logRepository = logRepo,
+            onAlert = { t, m -> alerts.add(t to m) },
+            clockMs = {
+                nowMs += 100L
+                nowMs
+            },
+            sleeper = { _ ->
+                sleepCalls++
+                if (engine.snapshot.value.isPaused || sleepCalls >= 10) {
+                    engine.stop("test complete")
+                }
+            },
+            random = Random(42)
+        )
+
+        engine.start(this)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, alerts.size)
+        assertTrue("Alert should mention consecutive exceptions", alerts.first().first.contains("連續異常"))
+        val exceptionLogs = logRepo.logs.value.count {
+            it.message.contains("[ANOMALY] state=LIBRARY_LIST reason=tick_exception")
+        }
+        assertEquals(AutomationEngine.MAX_CONSECUTIVE_TICK_ERRORS, exceptionLogs)
+    }
+
+    @Test
+    fun prolongedNullFramesTriggerHeartbeatLogAndMediaProjectionPauseAlert() = runTest {
+        val alerts = mutableListOf<Pair<String, String>>()
+        val logRepo = LogRepository()
+        val dispatcher = FakeDispatcher()
+        var nowMs = 10_000L
+        val engine = AutomationEngine(
+            frameProvider = { null },
+            templatesProvider = { emptyMap() },
+            settingsProvider = { AppSettings() },
+            tapPointsProvider = { TapPointId.entries.associateWith { it.defaultPoint } },
+            gestureDispatcherProvider = { dispatcher },
+            frameMatcher = FrameMatcher { _, _, _ -> emptyMap() },
+            logRepository = logRepo,
+            onAlert = { t, m -> alerts.add(t to m) },
+            clockMs = { nowMs },
+            sleeper = { _ -> },
+            random = Random(42)
+        )
+        setState(engine, FarmState.LIBRARY_LIST)
+
+        // t = 0s -> initial wait log, not paused
+        engine.runSingleTick()
+        assertFalse(engine.snapshot.value.isPaused)
+        assertTrue(alerts.isEmpty())
+
+        // t = 2.5s -> heartbeat warning log, still not paused
+        nowMs += 2_500L
+        engine.runSingleTick()
+        assertFalse(engine.snapshot.value.isPaused)
+        assertTrue(alerts.isEmpty())
+        assertTrue(
+            "Should log null-frame heartbeat before 5s stall timeout",
+            logRepo.logs.value.any { it.message.contains("已連續 2 秒無畫面") }
+        )
+
+        // t = 5.2s -> exceeds NULL_FRAME_STALL_TIMEOUT_MS -> auto-pause with MediaProjection alert
+        nowMs += 2_700L
+        engine.runSingleTick()
+        assertTrue("Prolonged null frames must auto-pause", engine.snapshot.value.isPaused)
+        assertEquals(1, alerts.size)
+        assertTrue("Alert must mention MediaProjection", alerts.first().second.contains("MediaProjection"))
+        assertTrue(
+            "Should log [ANOMALY] state=LIBRARY_LIST reason=null_frame_stall",
+            logRepo.logs.value.any { it.message.contains("[ANOMALY] state=LIBRARY_LIST reason=null_frame_stall") }
+        )
+    }
 }

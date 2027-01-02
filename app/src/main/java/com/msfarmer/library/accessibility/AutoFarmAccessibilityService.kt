@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.random.Random
 
@@ -148,7 +149,10 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         return dispatchPath(dragPath, safeDuration)
     }
 
-    private suspend fun dispatchStroke(stroke: GestureDescription.StrokeDescription): Boolean =
+    private suspend fun dispatchStroke(
+        stroke: GestureDescription.StrokeDescription,
+        durationMs: Long
+    ): Boolean = withTimeoutOrNull(durationMs + GESTURE_CALLBACK_TIMEOUT_MARGIN_MS) {
         suspendCancellableCoroutine { cont ->
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             val accepted = dispatchGesture(
@@ -168,9 +172,10 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
                 cont.resume(false)
             }
         }
+    } ?: false
 
     private suspend fun dispatchPath(path: Path, durationMs: Long): Boolean =
-        dispatchStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+        dispatchStroke(GestureDescription.StrokeDescription(path, 0L, durationMs), durationMs)
 
     private fun screenDimensions(): Pair<Int, Int> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -189,6 +194,7 @@ class AutoFarmAccessibilityService : AccessibilityService(), GestureDispatcher {
         const val JITTER_PX = 5
         const val MAX_SAFE_COMBAT_Y = 0.80f
         const val AIM_LOCK_HOLD_MS = 65L
+        const val GESTURE_CALLBACK_TIMEOUT_MARGIN_MS = 2_500L
 
         @Volatile
         var instance: AutoFarmAccessibilityService? = null

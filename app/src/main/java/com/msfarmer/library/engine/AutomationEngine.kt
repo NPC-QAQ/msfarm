@@ -23,6 +23,7 @@ import com.msfarmer.library.vision.ShotDebugMetadata
 import com.msfarmer.library.vision.SlingshotDragVector
 import com.msfarmer.library.vision.VisionEngine
 import com.msfarmer.library.vision.VisionTemplate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -118,6 +119,9 @@ class AutomationEngine(
     private var consecutiveLowDiffShots: Int = 0
     private var consecutiveStagnantScrolls: Int = 0
     private var shotCycleIndex: Int = 0
+    private var consecutiveTickErrors: Int = 0
+    private var firstNullFrameAtMs: Long = 0L
+    private var lastNullFrameLogAtMs: Long = 0L
 
     // Active quest / retire / helper flags
     private var currentQuestFingerprint: QuestFingerprint? = null
@@ -169,7 +173,28 @@ class AutomationEngine(
                     continue
                 }
                 val tickStart = clockMs()
-                runSingleTick()
+                try {
+                    runSingleTick()
+                    consecutiveTickErrors = 0
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    consecutiveTickErrors++
+                    val errName = t::class.java.simpleName
+                    val errMsg = t.message ?: "unknown"
+                    logRepository.append(
+                        currentState,
+                        "單次迴圈例外 ($consecutiveTickErrors/$MAX_CONSECUTIVE_TICK_ERRORS)：$errName: $errMsg [ANOMALY] state=${currentState.name} reason=tick_exception",
+                        "ERROR"
+                    )
+                    if (consecutiveTickErrors >= MAX_CONSECUTIVE_TICK_ERRORS) {
+                        consecutiveTickErrors = 0
+                        pauseWithAlert(
+                            "偵測到連續異常已暫停",
+                            "自動化迴圈連續發生 $MAX_CONSECUTIVE_TICK_ERRORS 次例外（$errName: $errMsg），已安全暫停"
+                        )
+                    }
+                }
                 val elapsed = (clockMs() - tickStart).coerceAtLeast(0L)
                 val targetPoll = currentPollIntervalMs()
                 val remaining = (targetPoll - elapsed).coerceAtLeast(30L)
@@ -207,6 +232,9 @@ class AutomationEngine(
         val now = clockMs()
         stateEnteredAtMs = now
         watchdogDismissAttempted = false
+        consecutiveTickErrors = 0
+        firstNullFrameAtMs = 0L
+        lastNullFrameLogAtMs = 0L
         logRepository.append(currentState, "繼續執行 [STATE] from=PAUSED to=${currentState.name}")
         publishSnapshot(isRunning = true, isPaused = false, reason = "運作中")
     }
@@ -268,9 +296,35 @@ class AutomationEngine(
 
         val frame = frameProvider()
         if (frame == null) {
-            logRepository.append(currentState, "等待螢幕擷取畫面...", "WARN")
+            if (firstNullFrameAtMs == 0L) {
+                firstNullFrameAtMs = now
+                lastNullFrameLogAtMs = now
+                logRepository.append(currentState, "等待螢幕擷取畫面...", "WARN")
+            } else {
+                val nullElapsedMs = now - firstNullFrameAtMs
+                if (nullElapsedMs >= NULL_FRAME_STALL_TIMEOUT_MS) {
+                    val sec = nullElapsedMs / 1000L
+                    logRepository.append(
+                        currentState,
+                        "螢幕擷取連續 ${sec} 秒為空 [ANOMALY] state=${currentState.name} reason=null_frame_stall",
+                        "ERROR"
+                    )
+                    firstNullFrameAtMs = 0L
+                    lastNullFrameLogAtMs = 0L
+                    pauseWithAlert(
+                        "螢幕擷取中斷（MediaProjection）",
+                        "連續 $sec 秒無法取得螢幕畫面，請重新授權螢幕擷取（MediaProjection）後再繼續"
+                    )
+                } else if (now - lastNullFrameLogAtMs >= NULL_FRAME_HEARTBEAT_LOG_MS) {
+                    lastNullFrameLogAtMs = now
+                    val sec = nullElapsedMs / 1000L
+                    logRepository.append(currentState, "等待螢幕擷取畫面中（已連續 ${sec} 秒無畫面）...", "WARN")
+                }
+            }
             return
         }
+        firstNullFrameAtMs = 0L
+        lastNullFrameLogAtMs = 0L
 
         val templates = templatesProvider()
         val includeOkButtons = (goldenBellStage == 3) ||
@@ -1867,6 +1921,9 @@ class AutomationEngine(
         consecutiveMissingBattleAnchorFrames = 0
         playfieldSettlement.reset()
         consecutiveStagnantScrolls = 0
+        consecutiveTickErrors = 0
+        firstNullFrameAtMs = 0L
+        lastNullFrameLogAtMs = 0L
         watchdogDismissAttempted = false
         lastActionAtMs = 0L
         lastCombatShotAtMs = 0L
@@ -1936,6 +1993,9 @@ class AutomationEngine(
         const val MENU_POLL_MS = 80L
         const val COMBAT_POLL_MS = 180L
         const val POST_QUEST_POLL_MS = 80L
+        const val MAX_CONSECUTIVE_TICK_ERRORS = 5
+        const val NULL_FRAME_STALL_TIMEOUT_MS = 5_000L
+        const val NULL_FRAME_HEARTBEAT_LOG_MS = 2_000L
         const val POST_QUEST_TAP_MIN_MS = 60L
         const val POST_QUEST_TAP_MAX_MS = 75L
         const val POST_QUEST_BTN_COOLDOWN_MIN_MS = 110L
